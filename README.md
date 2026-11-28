@@ -1,5 +1,5 @@
-![SkillEra Skills: open-source Agent Skills for Claude Code, Codex, Cursor and any agent that reads SKILL.md](assets/banner-light.svg#gh-light-mode-only)
-![SkillEra Skills: open-source Agent Skills for Claude Code, Codex, Cursor and any agent that reads SKILL.md](assets/banner-dark.svg#gh-dark-mode-only)
+![SkillEra Skills: open-source Agent Skills for Claude Code, Codex, Cursor and any agent that reads SKILL.md](assets/banner-light.png#gh-light-mode-only)
+![SkillEra Skills: open-source Agent Skills for Claude Code, Codex, Cursor and any agent that reads SKILL.md](assets/banner-dark.png#gh-dark-mode-only)
 
 [![validate](https://github.com/KDavidP1987/power-platform-skill/actions/workflows/validate.yml/badge.svg)](https://github.com/KDavidP1987/power-platform-skill/actions/workflows/validate.yml)
 [![plugin 0.50.0](https://img.shields.io/badge/plugin-0.50.0-1F3A5F)](.claude-plugin/plugin.json)

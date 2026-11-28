@@ -40,6 +40,7 @@ export const MANIFEST = [
   ['scripts/check-published-order.py', 'scripts/check-published-order.py', 'tools', 'published control order against the repo'],
   ['scripts/check-new-galleries.py', 'scripts/check-new-galleries.py', 'tools', 'galleries the live app does not have yet'],
   ['scripts/canvas-browser.mjs', 'scripts/canvas-browser.mjs', 'tools', 'drive Studio and the published app; walk scenarios with Dataverse confirms'],
+  ['scripts/canvas-page.mjs', 'scripts/canvas-page.mjs', 'tools', 'UI anchor defaults and in-page measurements that canvas-browser.mjs imports'],
   ['scripts/contract-to-walk.mjs', 'scripts/contract-to-walk.mjs', 'tools', 'acceptance contract to walk scenarios'],
   ['scripts/deploy-tables.py', 'scripts/deploy-tables.py', 'tools', 'schema manifest to Dataverse, plan first'],
   ['scripts/check-drift.py', 'scripts/check-drift.py', 'tools', 'repo against live drift check'],

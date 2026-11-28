@@ -17,7 +17,7 @@ jobs:
         with:
           python-version: "3.12"
       # Our own checker: frontmatter, name == folder, placeholders, secrets.
-      - run: npm run validate
+      - run: node scripts/validate-skills.mjs
       # Anthropic's parser, on the skills and on the manifests.
       - run: npx -y @anthropic-ai/claude-code plugin validate --strict skills
       - run: npx -y @anthropic-ai/claude-code plugin validate --strict .
