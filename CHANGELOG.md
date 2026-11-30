@@ -11,6 +11,15 @@ The skill's own version is `metadata.version` in `skills/power-platform/SKILL.md
 
 ## [Unreleased]
 
+## [0.54.0] - 2026-11-30
+
+Code apps: saving on without a write, and many canvas list screens as one list.
+
+- `references/code-apps.md`: turning saving on for the published build only (`.env.production`), walks
+  whose Save click fails closed, and a `modifiedon` query as proof nothing was written.
+- `references/code-apps.md` section 5: port a canvas Browse hub and its per-table list screens as one
+  config-driven list with search, sort, export and phone cards, with each count proved independently.
+
 ## [0.53.0] - 2026-11-30
 
 Code apps, third round: a schema lint for every read, live-data-safe walks, and design practice for new screens.
