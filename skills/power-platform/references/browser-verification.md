@@ -206,7 +206,15 @@ controls existed) and only the screenshot showed a blank panel.
 6. **Cold-load the start screen** (new tab) and read it before touching anything; Studio Preview and
    a warm session hide `OnStart` races.
 7. **If a click reports OK and nothing happens, suspect the locator before the app.** See section 9.
-8. **Marker presence proves a control exists, not that it works.** A Refresh button that called
+8. **Never hard-code a live total in a walk.** Production data moves while you work: an Actuals total
+   true in the morning was 17,583 higher by the afternoon, and a correct new screen failed against
+   it. Read the app's own server-reconciled figures at the start of the same run (a KPI the app
+   checks against an aggregate on every load) and compare every other screen with those; take
+   independent counts minutes before the run and pass them in, so they can be refreshed.
+9. **Prove a hover tip through keyboard focus.** A pointer moved to fixed coordinates passed by luck
+   and failed once the chart was redrawn at a new width; focusing the mark is deterministic and
+   proves keyboard access too.
+10. **Marker presence proves a control exists, not that it works.** A Refresh button that called
    `Select()` on a label with no `OnSelect` shipped and was "verified live" by marker; the queue
    never rebuilt. Perform the task.
 
@@ -342,6 +350,9 @@ evidence. Design each one so the broken version gives a different answer.
   changes and how it is undone, and report the restriction as unverified until it ran.
 
 ## 9. Input mechanics
+
+- **`innerText` applies CSS `text-transform`.** A label styled uppercase reads "DUE WITHIN", so a
+  match on "Due within" finds nothing; use `textContent` to match labels.
 
 - **Typing a value is not entering it.** A TextInput (and NumberInput) publishes `.Value` on
   **blur**. A driven `fill()` sets the DOM; the app may not hear it until focus leaves. A save then
