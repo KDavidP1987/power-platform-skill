@@ -93,6 +93,13 @@ no Save or Publish step.
   on the first port): refs read during render, `setState` inside effects, impure render. Key a screen
   on its fiscal year (`<Screen key={fy} />`) so its state resets by remounting, and derive values
   with `useMemo` instead of copying them into state.
+- **Lint every read against the schema.** The generated model lists a lookup twice (`app_x?: object`
+  and `_app_x_value?: string`) and `select` takes any string, so `select: ['app_x']` passes tsc, lint
+  and every unit test, then fails in the player: "Could not find a property named 'app_x'". Copy
+  `assets/templates/code-app/selects.test.ts` into `src/data/`: it reads every `getAll` call's
+  `select` and `orderBy` and checks each field against `.power/schemas/dataverse/*.Schema.json` (a
+  `_x_value` must be a lookup; a plain name must exist and be neither a lookup nor a virtual label
+  column). It caught exactly that bug before a push, on its first run.
 - Gates before every ship: `npx tsc -b`, `npx eslint src`, `npx vitest run`.
 
 ## 5. Designing it: do not port the canvas screen
@@ -115,6 +122,24 @@ cluttered:
 
 Name modes plainly (a Read / Edit switch, then the edit layout) rather than four peer views with long
 labels.
+
+Port the screen's job, then improve what it decides:
+
+- **Compute the decision, do not just label the state.** A renewals list that tags every open contract
+  "NOTICE DUE" leaves the reader to work out when. Compute the date notice must be given by (end
+  date minus the notice period) and state it: Overdue / Notice date passed / Notice due soon / Ends
+  soon, with the counts above the list.
+- **Merge columns that repeat.** When a contract name equals its line item name in most rows, show one
+  column and the contract name only when it differs.
+- **On a phone, a multi-line table becomes cards** (thead hidden, each row a grid, values labelled),
+  not a sideways scroll; filters go behind one button that states what is applied ("Filters: next
+  90 days"). Controls that are the screen's subject (Group by, Period) stay visible.
+- **Charts:** draw an SVG at the container's measured width (`ResizeObserver`), not a fixed viewBox
+  scaled down (labels fell to about 5 px at 390 px); shorten tick labels on narrow screens. Validate
+  the colours (a diverging pair for over/under budget, never the status red and green) and keep a
+  visually hidden data table - wrapped in a `div.sr-only`, because a `<table>` ignores the clip's
+  1 px width and widened the page by 5 px, which made the whole page scroll sideways. Measure
+  `scrollWidth` against `clientWidth` on every phone round.
 
 ## 6. Saving: a dry run first, then a planned write test
 

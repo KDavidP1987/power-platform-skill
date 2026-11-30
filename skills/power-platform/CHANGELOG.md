@@ -11,6 +11,21 @@ The skill's own version is `metadata.version` in `skills/power-platform/SKILL.md
 
 ## [Unreleased]
 
+## [0.53.0] - 2026-11-30
+
+Code apps, third round: a schema lint for every read, live-data-safe walks, and design practice for new screens.
+
+- New `assets/templates/code-app/selects.test.ts`: checks every `getAll` select and orderBy field against
+  the `pa`-generated schema files, so a lookup selected by its plain name fails in `vitest`, not in the
+  player. `references/code-apps.md` section 4 says when to copy it.
+- `references/code-apps.md` section 5: compute the decision instead of labelling the state (notice-by
+  dates), merge repeating columns, cards for multi-line tables on a phone, filters behind one button
+  that states what is applied, charts drawn at the container's width, the hidden data table wrapped in
+  a div, and a `scrollWidth` check on every phone round.
+- `references/browser-verification.md`: never hard-code a live total in a walk (compare with the app's
+  own reconciled figures read in the same run); prove hover tips through keyboard focus; `innerText`
+  applies `text-transform`, so match labels with `textContent`.
+
 ## [0.52.0] - 2026-11-30
 
 Code apps, second round from the same prototype: exports, the write test, and two environment traps.
