@@ -256,7 +256,11 @@ admin's access to test as a non-admin. The pattern that kept work moving:
    absolute, quoted paths (the session's working directory may not be the project), a shell-neutral
    form that works from bash or PowerShell (`powershell -NoProfile -ExecutionPolicy Bypass -File
    "<abs path>" -Apply`), and every offline step (generate, pack, gate) already run by you so the
-   command does only the guarded action. The `!` line runs in bash where the client's shell is bash:
+   command does only the guarded action. A bare PowerShell line fails outright from `!` on a bash
+   client (`cd C:\path\to\app` loses its backslashes, `$env:X='on'` is "command not found"): write it
+   POSIX (`cd /c/path/to/app && X=on npm run dev`). A long-running server is not a `!` line at all - it
+   blocks the prompt; once the person says yes, start it yourself in the background. The `!` line
+   runs in bash where the client's shell is bash:
    in `powershell -Command "..."` bash expands `$?`, `$LASTEXITCODE` and `$x` to empty first (one
    line stopped after its plan, the next failed "-eq is not recognized"). Single-quote the `-Command`
    argument (double quotes inside it), and test `$LASTEXITCODE`, not `$?`, after a script that ends

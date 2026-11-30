@@ -129,8 +129,12 @@ labels.
   more. Pick test cells whose original values are blank or zero, or capture the raw values by API
   before the test and restore them by API, then read them back from Dataverse in a fresh load.
 - Write tests and pushes against a production environment are deploys: an agent's permission layer
-  may refuse them even for a prototype shared with one person. Build and verify locally, then hand
-  the person one `!` line (`first-run.md`).
+  may refuse them even for a prototype shared with one person. Build and verify locally, then ask.
+  A push authorisation ("publish it, nobody else uses it") does not cover writes to production rows
+  that other apps read: ask for the write test separately.
+- **The write test as a script:** read the column's originals from a fresh load and stop unless all
+  are blank or zero; type distinct values (101.01, 202.02, ...), Save, reload, read back; type the
+  originals, Save, reload, compare. Assert the footer says saving is on before typing anything.
 
 ## 7. Shipping: build, push, and the build stamp
 
@@ -148,6 +152,10 @@ labels.
 - **Local play:** `npm run dev` prints a *Local Play* URL on `apps.powerapps.com` that loads the local
   dev server inside the real player, signed in, against real data. Edge asks once to allow local
   network access. Use it for fast design rounds.
+- **Pin the port.** Stopping an agent's background `npm run dev` can leave the Vite child listening;
+  the next server then takes 5174 or 5175 while the Local Play URL still points at 5173 - the old
+  build. Start with `npx vite --port 5173 --strictPort` (fails instead of moving), kill by port when
+  done, and read the ready line before trusting a run.
 - **Local play hides the top of the app:** a "running in local mode" strip covers about 32 px and the
   player chrome changes colour. Never judge the masthead or navigation from a local-play screenshot;
   check them in the pushed app.
@@ -159,6 +167,10 @@ labels.
 - Walk the task, as for canvas: open, filter, open an item, type a full row, Save (dry run shows the
   plan), the leave guard, every view, the side panel; check the grand total against the server
   aggregate. Screenshot desktop (1440) and phone (390) in one batch.
+- **An export:** prove one real download (Playwright `download` event). For its content on later
+  runs, read the file in the page: wrap `URL.createObjectURL` to keep the Blob and read
+  `blob.text()` when the anchor is clicked. Fetching the `blob:` URL from the host frame did not
+  resolve. Check the row count, and that the column total equals the server aggregate.
 
 ## 9. Measures worth recording
 

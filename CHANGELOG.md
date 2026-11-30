@@ -11,6 +11,21 @@ The skill's own version is `metadata.version` in `skills/power-platform/SKILL.md
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-11-30
+
+Code apps, second round from the same prototype: exports, the write test, and two environment traps.
+
+- `references/code-apps.md`: the write test as a script (stop unless the originals are blank or
+  zero; assert saving is on); a push authorisation does not cover production writes; pin the dev
+  server port with `--strictPort`, since a stopped background server can keep 5173 and the next one
+  moves while Local Play still points at the old build; check an export's content by keeping the
+  Blob from `URL.createObjectURL` (fetching the `blob:` URL did not resolve in the host frame).
+- `references/browser-verification.md`: Edge opens a downloads tab after a download and holds repeat
+  downloads behind a prompt; close the tab and prove one download per run.
+- `references/tooling-and-auth.md`: a PowerShell line handed over with `!` fails in bash (paths lose
+  their backslashes, `$env:` is not a command); write it POSIX, and start long-running servers
+  yourself once the person agrees.
+
 ## [0.51.0] - 2026-11-30
 
 Code apps: the part after generation, from a production-data prototype of a canvas finance app
