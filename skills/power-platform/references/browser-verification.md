@@ -417,6 +417,11 @@ evidence. Design each one so the broken version gives a different answer.
   missed by that factor. The driver closes stale Studio notifications ("Publish successful" from hours
   earlier, stacked) before Save and the formula bar, which they had covered.
 
+**Downloads in Edge.** A download opens `edge://downloads-hub/` as a new tab; a driver that follows
+new pages switches to it and the next frame lookup fails. Close `edge:`/`chrome:` tabs after the
+download and return to the app page. Edge also holds repeat automatic downloads from one site behind
+a prompt, so a second download in the same run never fires: prove one, then check content in the page.
+
 ## 10. Stale player, the build stamp, and Preview vs published
 
 - The player serves a **cached build** and may show a small *"You're using an old version of this
