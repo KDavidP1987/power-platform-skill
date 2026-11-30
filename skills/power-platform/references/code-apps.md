@@ -102,6 +102,14 @@ no Save or Publish step.
   column). It caught exactly that bug before a push, on its first run.
 - Gates before every ship: `npx tsc -b`, `npx eslint src`, `npx vitest run`.
 
+### Turning saving on without a write
+
+When the owner allows saving in the published app but no changes: put the flag in `.env.production`
+(`VITE_WRITES=on`), so `npm run build` and every later push carry it and `npm run dev` stays a dry
+run. Before that push, find every walk that types into a cell and make any Save click conditional on
+the footer saying saving is off - fail closed, record the step as skipped. After the walks, query
+`modifiedon ge <walk start>` on every table the app can write; zero rows is the proof.
+
 ## 5. Designing it: do not port the canvas screen
 
 Use the organisation's established design (`DESIGN.md`, the canvas app's tokens) and run the design
@@ -134,6 +142,12 @@ Port the screen's job, then improve what it decides:
 - **On a phone, a multi-line table becomes cards** (thead hidden, each row a grid, values labelled),
   not a sideways scroll; filters go behind one button that states what is applied ("Filters: next
   90 days"). Controls that are the screen's subject (Group by, Period) stay visible.
+- **Many list screens become one list.** A canvas Browse hub with a screen per table ports as one
+  config-driven list: each kind declares its columns (text, number, money, date, yes/no, line item),
+  a loader with a narrow select, any default narrowing the canvas list applied, and the permission
+  that hides it; one table supplies search across shown values, sort on any column (blanks last),
+  export and phone cards. Keep search and sort as pure, tested functions and prove each count
+  against an independent query.
 - **Charts:** draw an SVG at the container's measured width (`ResizeObserver`), not a fixed viewBox
   scaled down (labels fell to about 5 px at 390 px); shorten tick labels on narrow screens. Validate
   the colours (a diverging pair for over/under budget, never the status red and green) and keep a
