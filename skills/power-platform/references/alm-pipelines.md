@@ -171,6 +171,10 @@ disappear from the holding solution's diff before applying it, and take a backup
 - **Unmanaged everywhere?** Then every retirement is an explicit scripted operation
   (`dataverse.md` section 9), because nothing is removed by an import. [Observed]
 
+Code apps join a solution differently: `pa app push` places the app in the *preferred solution*
+(by default the Default solution), so pass `--solution-id` on the first push or add the app to the
+project's solution before the next export (`code-apps.md` 7).
+
 ## 7. Deployment settings: connection references and environment variables
 
 [Documented] Generate the template from the built zip, keep one copy per target environment, and

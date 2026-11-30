@@ -15,7 +15,7 @@ description: >-
 license: MIT
 metadata:
   author: SkillEra
-  version: "0.50.0"
+  version: "0.51.0"
 ---
 
 # Power Platform development
@@ -192,8 +192,9 @@ Read only the reference the task needs; each topic has one home.
 | Screen controls and patterns: input quirks, OnChange on render, Default/Reset, checkbox state, pickers with All/None and codes, edit screens, permission gates, overlays, list filters, communication history, template guides | `references/canvas-controls-and-patterns.md` |
 | Layout: responsive screens, text width and clipping, the fit rule, gallery rows, scrollbars, z-order, unclickable controls, theme tokens | `references/canvas-layout.md` |
 | Driving Studio or the published app with Playwright: scenarios, iframes, input, dropdowns, stale cache, Add data and Refresh, sweeps, OData trace, the acceptance contract | `references/browser-verification.md` |
-| Power Pages: choosing the app type, a site in git, table permissions and the Web API, sign-in, Liquid, the cache, per-person visibility, refusals with `site-walk.mjs`, security review, the organisation's brand, site lifecycle | `references/power-pages.md` |
+| Power Pages: the app type, a site in git, table permissions and the Web API, sign-in, Liquid, the cache, per-person visibility, refusals with `site-walk.mjs`, security review, the organisation's brand, site lifecycle | `references/power-pages.md` |
 | SharePoint lists and customised list forms: creating a list and its views by REST, a canvas app on a site page, the form app, required columns and deletes from an app | `references/sharepoint-lists-and-forms.md` |
+| Code apps: enabling, `pa` CLI, Dataverse sources, `$apply` totals, design, dry-run saves, push | `references/code-apps.md` |
 | Dataverse solutions and schema: pack/unpack, imports that never remove, what cannot change, shared tables, column types, delete behaviour, effective dating | `references/dataverse.md` |
 | Scripting the Web API: idempotent provisioning, retries, metadata, choices, alternate keys, paging, `systemuser`, PowerShell 5.1 traps | `references/dataverse-web-api.md` |
 | Who can read or write: roles out of solutions, depth and sharing, Append/AppendTo, impersonation, column security, SharePoint virtual tables, onboarding users | `references/security-and-access.md` |
@@ -205,7 +206,7 @@ Read only the reference the task needs; each topic has one home.
 | An existing Power BI / Fabric workspace: lineage from M and TMDL, Excel consumers, usage, refresh health and schedules, dead items, retiring and reorganising items | `references/fabric-workspace-audit.md` |
 | A data dictionary for a Dataverse app, or judging one: every table and column with meaning, choices by label, lookups, keys, sensitive columns, live drift, the Fabric dataflows that read each table | `references/data-dictionary.md` |
 | Documenting a medallion chain or judging a lineage document: column lineage from the dataflow M to Dataverse and SharePoint sources, sensitive columns, refresh, drift, curated notes, evaluation | `references/data-lineage-docs.md` |
-| Rebuilding a reporting chain as a medallion: bronze from SharePoint lists and Excel workbooks, what nothing captures yet, verifying against the files, parity with the old model, Python notebooks, reading Delta from Python | `references/fabric-rebuild-and-parity.md` |
+| Rebuilding a reporting chain as a medallion: bronze from SharePoint lists and Excel workbooks, verifying against the files, parity with the old model, Python notebooks, reading Delta from Python | `references/fabric-rebuild-and-parity.md` |
 | The skill misled you or lacked an answer: offering feedback, what it may and may not contain | `references/feedback.md` |
 | Starting from nothing: the machine, pac, tokens, a browser that signs in by itself, identities signed in once, the smoke test | `references/first-run.md` |
 | Starting a repo or app: the harness, theme intake, layout, hooks, continuity docs, CI, offering GitHub | `references/project-setup.md` |

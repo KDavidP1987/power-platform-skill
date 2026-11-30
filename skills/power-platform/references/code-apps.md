@@ -1,0 +1,168 @@
+# Code apps
+
+## Contents
+
+1. When a code app is the right choice
+2. Setting up: the environment switch, the folder, the CLI and sign-in
+3. Data sources and reading Dataverse
+4. Building it: rules as tested code, one loader, a reconciled total
+5. Designing it: do not port the canvas screen
+6. Saving: a dry run first, then a planned write test
+7. Shipping: build, push, and the build stamp
+8. Verifying in the player
+9. Measures worth recording
+
+A code app is a web app (React and TypeScript, or any framework Vite can build) that Power Platform
+hosts: it opens in the Power Apps player, signs the person in, and reaches Dataverse and connectors
+through generated, typed services. Everything here was observed building a production-data prototype
+of a canvas finance app as a code app beside the canvas app (2026), unless it is marked as coming
+from documentation. Microsoft's `code-apps` plugin (`microsoft/power-platform-skills`) can generate
+one; this reference is the part after generation: data, rules, design, the ship, and the proof.
+
+## 1. When a code app is the right choice
+
+Choose it when the screens are dense and exact (a 12-month grid of hundreds of rows, keyboard entry,
+sticky headers and totals), when the rules deserve real unit tests, or when the canvas app keeps
+hitting its own ceilings (screen-file limits, delegation workarounds, Save and Publish that do not
+prove what landed). Choose canvas when makers who do not write code must maintain it.
+
+Constraints (documentation, checked 2026-11): users need Power Apps Premium (anyone already using a
+Dataverse canvas app has it); no Power Apps mobile app and no SharePoint form hosting; Dataverse
+access has no FetchXML, alternate keys or polymorphic lookups (aggregates do work, see 3). The
+environment must have **Enable code apps** switched on.
+
+What a prototype measured against the canvas app it copies: open to reconciled figures 2.4 to 3.8 s
+(canvas 3.0 s to its home figures); a 3,216-row fiscal year loaded in about 1 s; the grid with totals
+0.1 s after the load; a line item 30 to 40 ms; a push visible to a fresh session in 2 s to 3 min with
+no Save or Publish step.
+
+## 2. Setting up: the environment switch, the folder, the CLI and sign-in
+
+1. **The switch.** Power Platform admin centre > Environments > the environment > Settings > Product >
+   Features > *Enable code apps*. It was Off by default. The settings page uses its own id, not the
+   environment id, so a URL built from the environment id returns 404: navigate the UI (the browser
+   driver can do it; hand it to a person only if the account is not an environment admin).
+2. **The folder.** Keep the app out of a synced folder (OneDrive): `node_modules` alone is tens of
+   thousands of files. A git worktree outside it (`C:\Users\<user>\dev\<app>`, own branch) keeps the
+   project repo as the record without syncing the build.
+3. **Scaffold** Microsoft's template: `npx degit github:microsoft/PowerAppsCodeApps/templates/vite <dir>`.
+   Pin `@microsoft/power-apps` and the dev dependency `@microsoft/power-apps-cli` to exact versions
+   that are at least two weeks old.
+4. **The CLI is `pa`** (npm `@microsoft/power-apps-cli`, run as `npx pa`); it replaces `pac code`,
+   which still works but is to be deprecated. Sign in with
+   `npx pa auth login --device-code --account <upn> -e <environment-id>` - it signs in as the pac
+   client app and completes in the driver's browser profile. Check with `npx pa auth status` (there is
+   no `who` or `list`). A revoked `pac` token does not affect `pa`; they keep separate caches.
+5. **Create the app record:** `npx pa app init --display-name "<name>" --environment-id <id>`. It
+   writes `power.config.json` (app id, environment, data sources): commit it.
+6. **App settings:** `npx pa app get-settings`; `npx pa app set-setting --show-header false
+   --non-interactive` hides the player's own header bar (app name, Share, settings), which otherwise
+   stacks above the app's masthead. Per app, reversible. `--customize-request-access` sets the dialog
+   people see when they lack access.
+
+## 3. Data sources and reading Dataverse
+
+- **One table per call:** `npx pa app add data-source --connector dataverse --table <logical name>
+  --org-url <org url>`; several tables in one call is "not supported yet". Loop it (about 6 s each).
+  Each call generates `src/generated/services/<Table>Service.ts` and a model with choice maps.
+- **Reads:** `getAll({ select, filter, orderBy, top, maxPageSize, skip, skipToken })`. Always pass a
+  narrow `select`, and page with `skipToken` until it is empty - write one `all()` helper and use it
+  everywhere; a year of period rows is thousands.
+- **Totals on the server:** `getAll({ apply: "filter(app_fiscalyear eq 'FY27')/aggregate(app_amount
+  with sum as amount, $count as rows)" })` returns the sums. Documentation's "no aggregates" is about
+  FetchXML, not OData `$apply`. Use it to **reconcile**: sum the loaded rows on the client, compare
+  with the server, and show the result on the screen ("Reconciled to the cent: 3,216 rows"). A
+  mismatch then names itself instead of hiding in a total.
+- **Writes:** `update(id, changedColumnsOnly)` and `create(body)`; set a lookup with
+  `"app_Order@odata.bind": "/app_orders(<id>)"` (navigation property name, entity set name). Send only
+  the columns that changed: a "false update" still fires plugins and flows and fills the audit log.
+- **Choices** come back as numbers; the generated model carries the label map. Formatted values are
+  available on reads.
+
+## 4. Building it: rules as tested code, one loader, a reconciled total
+
+- **Port the business rules first, as pure functions with tests** (who may edit which measure in which
+  period, locks, closed months, numeric parsing). When a canvas or model-driven app already has the
+  rules, port them case for case and keep the test names; the code app then provably agrees with it.
+- **One context loader** replaces `App.OnStart`: identity, admin flag, permissions, ownership sets,
+  locks, closed periods, reference data. Load the fact rows for one fiscal year in a second step with
+  a narrow select, and index them by item and period.
+- **A build stamp in the footer** (build time to the second and the git sha), so every check can say
+  which build it saw (see 7).
+- **React lint traps when porting canvas-style state** (`eslint-plugin-react-hooks` 7 failed 28 times
+  on the first port): refs read during render, `setState` inside effects, impure render. Key a screen
+  on its fiscal year (`<Screen key={fy} />`) so its state resets by remounting, and derive values
+  with `useMemo` instead of copying them into state.
+- Gates before every ship: `npx tsc -b`, `npx eslint src`, `npx vitest run`.
+
+## 5. Designing it: do not port the canvas screen
+
+Use the organisation's established design (`DESIGN.md`, the canvas app's tokens) and run the design
+skill (impeccable) as for any surface. Then refuse three canvas habits that make a code app look
+cluttered:
+
+- **A Save button on every row and a bordered box in every cell.** Edit tables read better as a
+  spreadsheet: open cells borderless until hovered or focused, locked cells filled with a lock icon
+  and the reason on hover (never grey alone), a changed cell outlined, and **one save bar** that
+  appears only when something changed - "3 changed values on 2 line items, not saved yet", Discard,
+  Save changes. The save still sends only the changed cells.
+- **Every filter visible at once.** Show the four used daily; fold the rest behind "More filters (n)",
+  where n counts the active folded filters so none is invisible; show Clear only when a filter is on.
+- **Two scrollbars.** The player's host iframe is the viewport. For a long table, make the shell
+  `height: 100vh`, give the table's panel `flex: 1; min-height: 0`, and let only the table scroll,
+  with a sticky header and a sticky grand total. Gate it with a `min-height` media query so a short
+  window falls back to page scroll.
+
+Name modes plainly (a Read / Edit switch, then the edit layout) rather than four peer views with long
+labels.
+
+## 6. Saving: a dry run first, then a planned write test
+
+- **Build flag for writes** (`VITE_WRITES=on` at build time, off by default). With it off, Save
+  builds the exact plan and opens a dialog listing each request it would send ("Update ITEM-0053
+  2027-02 (Forecast): app_forecast = 12345.67"). A prototype can then run against production data
+  with every edit path exercised and nothing written.
+- **Before the first real write, non-negotiable 9:** list the flows that read or trigger on the table
+  (scheduled digests that report "changed since yesterday" will list a test row even after a restore)
+  and the downstream readers (a lakehouse refresh).
+- **A UI round trip cannot restore a value exactly.** Inputs show two decimals; the column may hold
+  more. Pick test cells whose original values are blank or zero, or capture the raw values by API
+  before the test and restore them by API, then read them back from Dataverse in a fresh load.
+- Write tests and pushes against a production environment are deploys: an agent's permission layer
+  may refuse them even for a prototype shared with one person. Build and verify locally, then hand
+  the person one `!` line (`first-run.md`).
+
+## 7. Shipping: build, push, and the build stamp
+
+1. `npm run build` (runs `tsc -b` then Vite).
+2. `npx pa app push --non-interactive`. The first push places the app in the **preferred solution**,
+   which defaults to the Default solution - not the project's. Pass `--solution-id <guid>` on the
+   first push, or add the app to the solution afterwards, before any export (`alm-pipelines.md`).
+3. **No Save, no Publish.** The push is the release. Prove it from a fresh session: reload the play
+   URL until the footer's build stamp matches what was built. Three pushes became visible in 2 s,
+   5 s and about 3 minutes.
+4. Share with `npx pa app share --principal <email>`.
+
+## 8. Verifying in the player
+
+- **Local play:** `npm run dev` prints a *Local Play* URL on `apps.powerapps.com` that loads the local
+  dev server inside the real player, signed in, against real data. Edge asks once to allow local
+  network access. Use it for fast design rounds.
+- **Local play hides the top of the app:** a "running in local mode" strip covers about 32 px and the
+  player chrome changes colour. Never judge the masthead or navigation from a local-play screenshot;
+  check them in the pushed app.
+- **The app is in the iframe named `fullscreen-app-host`.** Match frames by name: the outer player URL
+  also contains `localhost` in local play, so a URL-substring match picks the wrong frame.
+- **Give walk targets stable hooks from the first build** (`data-walk="save"`, or roles and
+  accessible names). A walk that finds buttons by caption broke on nine selectors after one design
+  pass that renamed and moved them.
+- Walk the task, as for canvas: open, filter, open an item, type a full row, Save (dry run shows the
+  plan), the leave guard, every view, the side panel; check the grand total against the server
+  aggregate. Screenshot desktop (1440) and phone (390) in one batch.
+
+## 9. Measures worth recording
+
+Cold open to reconciled figures; rows loaded and seconds; time to open an item; time to save a row
+of twelve periods; push to visible; totals equal to the server to the cent; lines of code and test
+count. Record the same measures for the app being replaced, so the comparison is a table, not an
+impression.

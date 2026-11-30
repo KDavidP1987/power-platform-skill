@@ -142,6 +142,8 @@ worked yesterday times out.
   the frame that actually **contains** the control you need, not the one whose URL looks right.
   Both frames had `/embed/` in their path in one tenant, so a URL-based exclusion removed the real
   editor.
+- A **code app** renders in the frame named `fullscreen-app-host`. Match it by name: in local play
+  the outer player URL also contains `localhost`, so a URL match finds the wrong frame (`code-apps.md` 8).
 - **Do not wait for `networkidle`.** The player holds long-poll connections open, so it never
   fires. Wait for a control you expect.
 
