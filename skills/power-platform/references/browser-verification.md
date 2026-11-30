@@ -211,10 +211,13 @@ controls existed) and only the screenshot showed a blank panel.
    it. Read the app's own server-reconciled figures at the start of the same run (a KPI the app
    checks against an aggregate on every load) and compare every other screen with those; take
    independent counts minutes before the run and pass them in, so they can be refreshed.
-9. **Prove a hover tip through keyboard focus.** A pointer moved to fixed coordinates passed by luck
+9. **A `modifiedon` check names who changed the row.** Read `_modifiedby_value` (with its formatted
+   value) and compare it with WhoAmI before concluding anything: a row changed during a walk was
+   another user working in the canvas app, not the app under test.
+10. **Prove a hover tip through keyboard focus.** A pointer moved to fixed coordinates passed by luck
    and failed once the chart was redrawn at a new width; focusing the mark is deterministic and
    proves keyboard access too.
-10. **Marker presence proves a control exists, not that it works.** A Refresh button that called
+11. **Marker presence proves a control exists, not that it works.** A Refresh button that called
    `Select()` on a label with no `OnSelect` shipped and was "verified live" by marker; the queue
    never rebuilt. Perform the task.
 

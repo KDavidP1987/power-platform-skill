@@ -11,6 +11,18 @@ The skill's own version is `metadata.version` in `skills/power-platform/SKILL.md
 
 ## [Unreleased]
 
+## [0.55.0] - 2026-11-30
+
+Code apps: porting traps found while replicating a whole canvas app.
+
+- `references/code-apps.md`: map canvas data source display names to tables (`References/DataSources.json`
+  in the `.msapp`) before porting - '(shared)' and '_1' names can be different tables.
+- `references/code-apps.md` section 5: an embedded Power BI tile does not port as a frame (the player's
+  CSP blocks it) - one card per page that opens in Power BI; port a canvas formula for parity, then
+  surface a misleading figure with a fairer comparison instead of silently changing the rule.
+- `references/browser-verification.md`: a `modifiedon` check reads who changed the row and compares it
+  with WhoAmI before drawing any conclusion.
+
 ## [0.54.0] - 2026-11-30
 
 Code apps: saving on without a write, and many canvas list screens as one list.

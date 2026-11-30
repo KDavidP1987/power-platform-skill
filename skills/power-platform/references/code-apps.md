@@ -102,6 +102,14 @@ no Save or Publish step.
   column). It caught exactly that bug before a push, on its first run.
 - Gates before every ship: `npx tsc -b`, `npx eslint src`, `npx vitest run`.
 
+### Map canvas data sources to tables before porting
+
+A canvas app's display names hide which table it reads: 'Vendors' and 'Vendors_1', or a 'Vendor' and
+a 'Vendor (shared)' lookup, can be two different tables. Unzip the `.msapp`, read
+`References/DataSources.json` (Name to LogicalName), and check each lookup's schema title before
+writing a select. Porting by display name once read a legacy table and reported 195 problems that
+did not exist; an independent count against the screen is what caught it.
+
 ### Turning saving on without a write
 
 When the owner allows saving in the published app but no changes: put the flag in `.env.production`
@@ -148,6 +156,13 @@ Port the screen's job, then improve what it decides:
   that hides it; one table supplies search across shown values, sort on any column (blanks last),
   export and phone cards. Keep search and sort as pure, tested functions and prove each count
   against an independent query.
+- **Embedded Power BI does not port as a frame.** The player's content security policy blocks an
+  iframe to the Power BI embed URL; give each report page a card that opens it in Power BI in a new
+  tab (allowing the frame is an environment CSP setting, not app code).
+- **Port a formula for parity, then surface what misleads.** When a canvas rule produces a figure
+  that misleads (full-year allocations compared with year-to-date actuals: 974%), keep the rule,
+  prove it against an independent sum, and add the fairer comparison and a note beside it rather
+  than silently changing it.
 - **Charts:** draw an SVG at the container's measured width (`ResizeObserver`), not a fixed viewBox
   scaled down (labels fell to about 5 px at 390 px); shorten tick labels on narrow screens. Validate
   the colours (a diverging pair for over/under budget, never the status red and green) and keep a
