@@ -87,7 +87,8 @@ Microsoft publishes Power Platform plugins (`microsoft/power-platform-skills`) t
 canvas screens through the same authoring server this skill drives, model-driven apps, code apps,
 Power Pages code sites, flows through their own server, and mobile apps. They stop where this skill
 starts - their canvas skill ends at a clean compile, with no save, publish or test in the published
-app. Use both: theirs to generate where it has a generator (and for code apps, code sites, mobile and
-PCF, which this skill does not cover); this skill for the schema, the shared-environment rules, the
+app. Use both: theirs to generate where it has a generator (and for code sites, mobile and PCF,
+which this skill does not cover; for code apps, `code-apps.md` covers the data, design, ship and
+proof after generation); this skill for the schema, the shared-environment rules, the
 ship, the proof in the published app, and the guards. When their planner writes a requirements
 matrix, turn it into this skill's acceptance contract and walk it.

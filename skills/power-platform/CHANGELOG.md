@@ -11,6 +11,35 @@ The skill's own version is `metadata.version` in `skills/power-platform/SKILL.md
 
 ## [Unreleased]
 
+## [0.51.0] - 2026-11-30
+
+Code apps: the part after generation, from a production-data prototype of a canvas finance app
+rebuilt as a code app and compared with it.
+
+### Added
+
+- `references/code-apps.md`: when a code app is the right choice (and what it measured against the
+  canvas app); the *Enable code apps* switch and why a URL built from the environment id 404s; a
+  worktree outside a synced folder; the `pa` CLI (replaces `pac code`), device-code sign-in and
+  `pa auth status`; app settings, including `--show-header false` for the player's header bar;
+  Dataverse data sources one table per call; paging with a narrow select; server totals with OData
+  `$apply` (it works: the documented "no aggregates" is about FetchXML) and an on-screen
+  reconciliation; rules ported as tested pure functions; React lint traps when porting canvas
+  state; design guidance against porting canvas habits (a Save per row, every filter visible, two
+  scrollbars); a build flag that turns Save into a dry run listing the exact requests; why a UI
+  round trip cannot restore a value exactly; push places the app in the preferred solution; push to
+  visible proved by a build stamp; local play, its top strip, and the `fullscreen-app-host` frame;
+  stable walk hooks; the measures worth recording.
+- SKILL.md routing row for code apps; ROADMAP 33 (write test, non-admin session, solution on push).
+
+### Changed
+
+- `tools.md` 5: code apps are no longer listed as uncovered; Microsoft's plugin generates, this skill
+  covers data, design, ship and proof.
+- `browser-verification.md` 4: match a code app's frame by name. `alm-pipelines.md` 6: code apps
+  join a solution on the first push or by adding them afterwards.
+- SKILL.md: two routing rows shortened to keep the body under 20,000 characters.
+
 ## [0.50.0] - 2026-11-20
 
 Feedback from issues 2 to 5: a model-driven app built entirely by Web API script and walked in the
