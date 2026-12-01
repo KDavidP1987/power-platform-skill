@@ -11,6 +11,15 @@ The skill's own version is `metadata.version` in `skills/power-platform/SKILL.md
 
 ## [Unreleased]
 
+## [0.56.0] - 2026-11-30
+
+Code apps: write screens.
+
+- `references/code-apps.md` section 6, "Write screens proven without writing": plan, review, then save
+  (each change and the exact request before Save); port canvas edit screens as field lists with a
+  schema lint that checks columns, types and lookup navigation properties; send only changed columns;
+  a walk that cannot save (capture-phase click guard) followed by a `modifiedon` check.
+
 ## [0.55.0] - 2026-11-30
 
 Code apps: porting traps found while replicating a whole canvas app.
