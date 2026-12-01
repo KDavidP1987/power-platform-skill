@@ -190,6 +190,25 @@ Port the screen's job, then improve what it decides:
   are blank or zero; type distinct values (101.01, 202.02, ...), Save, reload, read back; type the
   originals, Save, reload, compare. Assert the footer says saving is on before typing anything.
 
+### Write screens proven without writing
+
+- **Plan, review, then save.** Every form and admin action builds its operations with a pure, tested
+  planner, then opens a Review step: each change as Field / Was / Will be, and the exact request
+  body. Save exists only on that step. The person sees what changes; the walk reads the same step.
+- **Port edit screens as field lists.** One list per record kind (column, type, choices from the
+  generated model maps, lookup navigation property and entity set) and one planner, instead of a
+  hand-built screen each. A test reads `.power/schemas/dataverse/*.Schema.json` and fails when a
+  field is not a column, has the wrong type, or a lookup's navigation property is not listed in
+  `x-ms-dataverse-navigation-properties`. Bind as `"<NavProperty>@odata.bind": "/<entityset>(<id>)"`;
+  the schema does not name the target table, so read `LookupAttributeMetadata` Targets and the
+  target's EntitySetName once.
+- **Send only what changed.** An update carries the changed columns only, so a save cannot rewrite
+  a value nobody touched; a blank lookup on an existing record keeps its value (canvas parity).
+- **The walk cannot save.** Install a capture-phase `click` listener on `document` that swallows
+  any click on a Save button and counts it; open each form, change one field, assert the review
+  holds exactly that column, cancel; assert the guard counted nothing. Finish with a `modifiedon`
+  check across every writable table that names who changed each row.
+
 ## 7. Shipping: build, push, and the build stamp
 
 1. `npm run build` (runs `tsc -b` then Vite).
