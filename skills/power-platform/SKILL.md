@@ -15,7 +15,7 @@ description: >-
 license: MIT
 metadata:
   author: SkillEra
-  version: "0.57.0"
+  version: "0.57.1"
 ---
 
 # Power Platform development

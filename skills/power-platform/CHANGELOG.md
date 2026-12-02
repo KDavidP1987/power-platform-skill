@@ -11,6 +11,12 @@ The skill's own version is `metadata.version` in `skills/power-platform/SKILL.md
 
 ## [Unreleased]
 
+## [0.57.1] - 2026-12-01
+
+- `scripts/flow-state-check.py --selftest` passes on a case-sensitive file system. The drift case rewrote
+  its fixture under a differently cased file name, so on Linux (the scheduled upkeep run) both files stayed
+  and the older one hid the drift. The checker itself was unaffected.
+
 ## [0.57.0] - 2026-12-01
 
 Code apps: bulk editing, and two traps.

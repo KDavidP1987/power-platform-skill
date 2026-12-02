@@ -257,7 +257,9 @@ def selftest():
     check("a flow not in the environment is new, not refused", rc == 0 and
           [r["kind"] for r in rows if r["name"] == "Weekly digest"] == ["new"])
 
-    with open(os.path.join(src, "VendorSync-" + B.upper() + ".json.data.xml"), "w", encoding="utf-8") as f:
+    # the same file name the loop above wrote: a case-sensitive file system (CI on Linux) would otherwise
+    # keep both files, and the older one would hide the drift
+    with open(os.path.join(src, "Vendor sync".replace(" ", "") + "-" + B.upper() + ".json.data.xml"), "w", encoding="utf-8") as f:
         f.write(wf(B, "Vendor sync", 1))
     rc, rows, t = go({}, "--repo", os.path.join(tmp, "src"), "--offline")
     check("--offline with --repo makes no call", rc == 4 and not t.calls)
