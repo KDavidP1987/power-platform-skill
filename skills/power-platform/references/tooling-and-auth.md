@@ -20,6 +20,10 @@ in on a new machine, and the smoke test that proves the setup, see `first-run.md
   `pac org select --environment <url>` in each repo, and `pac org who` before anything that writes.
   Have the import script print `pac org who` as its first line, so the target environment is on
   screen before the import starts.
+- **AADSTS50173 means the stored grant was revoked** (typically after the person's password change).
+  Every `pac` (and `pa`) call then fails, and `pac auth create` in a non-interactive agent shell waits
+  for a browser sign-in nobody sees. Do not retry it: stop, and hand the person one in-session line
+  to run themselves (`! pac auth create --environment <url>`), then continue.
 - **pac is a native executable: its failure does not trip `$ErrorActionPreference = 'Stop'`.** In
   PowerShell a failing `pac` sets a non-zero `$LASTEXITCODE` and carries on. One pack script printed
   "Built" over a failed pack and left the previous zip in `out/` to be imported; one import script

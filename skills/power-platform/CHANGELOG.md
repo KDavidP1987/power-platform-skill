@@ -11,6 +11,24 @@ The skill's own version is `metadata.version` in `skills/power-platform/SKILL.md
 
 ## [Unreleased]
 
+## [0.57.0] - 2026-12-01
+
+Code apps: bulk editing, and two traps.
+
+- `references/code-apps.md` section 5, "Bulk editing in an edit grid": a pure, tested planner (annual
+  total split to the cent, set, change by %, add, copy with an uplift, clear) that runs every cell
+  through the typing rule check and stages into the pending edits; a live preview; a review table
+  before a large save; Excel paste that counts locked cells in place; a pinned Year column; one parser
+  for cell and save; a walk that stages and discards.
+- Section 5: a fixed-height shell lets notices push text over the footer; let the page grow instead.
+- Section 7: a reused browser profile can keep serving the previous build under the player's "old
+  version" banner; screenshot rounds must wait for the build stamp too.
+- Section 9: measure keystroke latency in the largest grid before optimising; paging, a per-cell rule
+  cache and memoised inputs, with measured results.
+- Section 1: not in the Power Apps for Windows app; no Power Platform git integration.
+- `references/tooling-and-auth.md` section 1: AADSTS50173 (a revoked grant) - hand the person one
+  sign-in line rather than letting `pac auth create` wait in a non-interactive shell.
+
 ## [0.56.0] - 2026-11-30
 
 Code apps: write screens.

@@ -29,12 +29,14 @@ prove what landed). Choose canvas when makers who do not write code must maintai
 Constraints (documentation, checked 2026-11): users need Power Apps Premium (anyone already using a
 Dataverse canvas app has it); no Power Apps mobile app and no SharePoint form hosting; Dataverse
 access has no FetchXML, alternate keys or polymorphic lookups (aggregates do work, see 3). The
-environment must have **Enable code apps** switched on.
+environment must have **Enable code apps** switched on. Not in the Power Apps for Windows app, and no
+Power Platform git integration: the source of truth is the project's own repository.
 
 What a prototype measured against the canvas app it copies: open to reconciled figures 2.4 to 3.8 s
 (canvas 3.0 s to its home figures); a 3,216-row fiscal year loaded in about 1 s; the grid with totals
 0.1 s after the load; a line item 30 to 40 ms; a push visible to a fresh session in 2 s to 3 min with
-no Save or Publish step.
+no Save or Publish step. Typing in an edit grid with all 269 rows shown: 30 to 50 ms a keystroke for
+one measure (about 3,200 cells), 65 to 90 ms for three measures (about 9,700 cells).
 
 ## 2. Setting up: the environment switch, the folder, the CLI and sign-in
 
@@ -134,10 +136,45 @@ cluttered:
 - **Two scrollbars.** The player's host iframe is the viewport. For a long table, make the shell
   `height: 100vh`, give the table's panel `flex: 1; min-height: 0`, and let only the table scroll,
   with a sticky header and a sticky grand total. Gate it with a `min-height` media query so a short
-  window falls back to page scroll.
+  window falls back to page scroll. **Banners break a fixed-height shell:** with the shell at `100vh`,
+  two notices above the table pushed the panel's legend and help text out over the page footer. Let
+  the page grow instead: page `flex: 1 0 auto`, panel `flex: 1 0 auto`, the scroller `flex: 1 1 0`
+  with a `min-height` of about ten rows. The grid still fills a tall window, and when notices take
+  room the page scrolls rather than squeezing the grid to two rows or spilling text.
 
 Name modes plainly (a Read / Edit switch, then the edit layout) rather than four peer views with long
 labels.
+
+### Bulk editing in an edit grid
+
+Finance grids need "set the year to 120,000", "+3% from June" and "paste this block from Excel".
+Built as below, it stays one tested planner and reuses the save path, review and dry run unchanged:
+
+- **A pure planner, tested.** One function takes the line items, the measure, the chosen months and
+  an operation - annual total, set each month, change by %, add or subtract, copy from another
+  measure with an uplift, clear - and returns the changes, the cells skipped with their reasons, and
+  the before and after totals. An annual total is split to the cent across the chosen open months,
+  with the odd cents on the last month, and an option counts closed, locked and unchosen months
+  toward the total so the year lands exactly. Every cell goes through the same rule check as typing;
+  a locked cell is skipped and named, never written.
+- **Stage, do not save.** The dialog writes into the same pending-edit map that typing uses, so the
+  changed-cell outline, the save bar, Discard and the dry run apply as they are. Say so in the dialog
+  footer ("Nothing is saved until you choose Save changes").
+- **A live preview** in the dialog: number of changes, the year before and after, the difference, which
+  months are protected and why, and the first few line items.
+- **Review a large save.** Above one line's year of changes (12 operations), Save opens a Was / Will be
+  table (capped at a few hundred rows, with the net change) before anything is sent.
+- **Paste from Excel** on the grid container: parse tab- and newline-separated text, fill right and
+  down from the focused cell, and count locked cells **in place** - skipped, not closed up - so a value
+  never slides into the wrong month. Report "Pasted n values; m locked months skipped".
+- **A Year column** pinned at the right edge (`position: sticky; right: 0`, a soft shadow so months
+  visibly slide under it) with live column totals; selecting a line's Year opens the annual editor
+  for that one line.
+- **One parser for cell and save.** A cell typed "1,25" passed the cell's own check and then failed the
+  save guard; the cell must mark invalid with the exact parser the save uses.
+- **The walk stages and discards:** select two lines, preview an annual total, stage it, assert the
+  outlined count equals the staged count and each Year equals the target, paste a block, discard,
+  and assert Save was never pressed.
 
 Port the screen's job, then improve what it decides:
 
@@ -217,7 +254,11 @@ Port the screen's job, then improve what it decides:
    first push, or add the app to the solution afterwards, before any export (`alm-pipelines.md`).
 3. **No Save, no Publish.** The push is the release. Prove it from a fresh session: reload the play
    URL until the footer's build stamp matches what was built. Three pushes became visible in 2 s,
-   5 s and about 3 minutes.
+   5 s and about 3 minutes. **A reused browser profile can keep serving the previous build** under
+   the player's "You're using an old version of this app. Refresh" banner, and the banner's Refresh
+   did not swap it: re-navigate to the play URL every 15 s until the stamp matches (fail after about
+   3 minutes). Screenshot and design rounds need the same check - one round audited the day-old
+   build because only the walks waited for the stamp.
 4. Share with `npx pa app share --principal <email>`.
 
 ## 8. Verifying in the player
@@ -249,5 +290,10 @@ Port the screen's job, then improve what it decides:
 
 Cold open to reconciled figures; rows loaded and seconds; time to open an item; time to save a row
 of twelve periods; push to visible; totals equal to the server to the cent; lines of code and test
-count. Record the same measures for the app being replaced, so the comparison is a table, not an
+count. **Keystroke latency in the largest edit grid:** set a cell's value through the native setter,
+dispatch `input`, and time to the second animation frame, with every row shown. Measure before
+optimising. Paging the grid (50 rows, "Show 50 more") is the first fix; then decide each cell's
+rule once (cache by sign-in context, item and month - rules do not depend on typed values) and
+memoise the input on plain props so a keystroke re-renders one cell (here 76-101 ms became 65-87 ms
+on 9,700 cells; the remainder is the parent rebuilding the row elements). Record the same measures for the app being replaced, so the comparison is a table, not an
 impression.
