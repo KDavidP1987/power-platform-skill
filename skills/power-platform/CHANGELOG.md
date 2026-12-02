@@ -11,6 +11,13 @@ The skill's own version is `metadata.version` in `skills/power-platform/SKILL.md
 
 ## [Unreleased]
 
+## [0.58.0] - 2026-12-01
+
+- `references/reporting.md` section 4: a Delta `date` column read through `Lakehouse.Contents` can arrive
+  as DateTime with no definition change, failing date comparisons with a generic job error; type dates
+  right after the source step. A scheduled pipeline needs a failure alert (one failed daily for 17 days
+  unnoticed).
+
 ## [0.57.1] - 2026-12-01
 
 - `scripts/flow-state-check.py --selftest` passes on a case-sensitive file system. The drift case rewrote

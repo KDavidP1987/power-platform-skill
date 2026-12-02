@@ -312,6 +312,15 @@ repo's design doc. Keep the Demo source filterable end to end.
   cannot apply operator < to types Null and Logical", even with `EnableFolding = false`. `each not
   List.Contains({false}, [flag])` (keeps true and null) and `each List.Contains({true}, [flag])` work.
   `fabric.py deploy` refuses the comparison form in a Dataflow query that reads `Lakehouse.Contents`.
+- **Type every date column read through `Lakehouse.Contents`.** With no definition changed, the
+  connector began returning a Delta `date` column as DateTime: a gold dataflow comparing it with
+  `Date.FromText(..)` failed every daily run with only "Something went wrong" in the job history;
+  `executeQuery` named the cause ("cannot apply operator < to types DateTime and Date"), while the SQL
+  endpoint still reported the column as `date`. Convert right after the source step -
+  `Table.TransformColumns(t, {{"Week Begin", Date.From, type date}})` - before any comparison or merge.
+- **Alert on a scheduled run that fails.** That dataflow failed daily for 17 days before anyone
+  noticed; a failure notification on the schedule (or a daily check of the last run's status) is part
+  of shipping a pipeline, not an extra.
 - **An item description is at most 256 characters.** A longer one on a semantic model create returned
   a bare 400 with no body. `fabric.py deploy` refuses it in the plan.
 - **Read the body of every 4xx.** Fabric puts the reason in the response body, and Windows PowerShell
