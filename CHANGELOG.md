@@ -11,6 +11,67 @@ The skill's own version is `metadata.version` in `skills/power-platform/SKILL.md
 
 ## [Unreleased]
 
+## [0.60.0] - 2026-12-03
+
+Lessons from finishing five template builds (canvas legibility passes, code apps, packaging, security
+models and report polish), turned into checks where the fault is detectable.
+
+**Scripts**
+
+- `check-canvas-format.mjs` rule 10, button captions: a modern Button's `FontSize` is read in pixels
+  and a classic Button's `Size` in points (FontSize 13 measured 13 px beside 14.7 px body text).
+  `button-caption-small` is an error under 15 px (modern) or 11 pt (classic) and a warning under the
+  size the button's height needs (about 17 px at 40-48 px, 16 px at 32-38 px; 13 pt and 12 pt).
+  `button-caption-overflow` fits a literal caption on one line inside the padding (modern 12 px a
+  side, classic 2 px). `button-state-contrast` reads every hover, pressed and disabled pair that is
+  set (4.5:1, 3:1 for large text). `modern-button-disabled` warns on a modern Button that can be
+  disabled (no `DisabledColor`/`DisabledFill`; Fluent draws it at about 1.65:1). 14 self-test cases.
+- `scripts/hooks/plugin-gate.mjs` order gate A reads every `cd` in a shell command, not only a
+  leading one: a heredoc that wrote a script to a scratch folder, then `cd <repo> && python <script>`
+  rewriting screens, was denied although the repo held `DESIGN.md` and the prototype. Three cases.
+- `canvas-browser.mjs`:
+  - walk verb `dblclick` (one gesture of two clicks, `click({clickCount: 2})`), to prove a double-tap
+    guard; two `click` steps run seconds apart and test a resend. Lint accepts `exact` with it and
+    points `exact` on `absent` to `absentButton`.
+  - `publish --check` runs every publish gate and opens no browser; `studio` and `save` print a
+    PREFLIGHT line first when the next publish would be refused by the review gate, with the remedy
+    (an independent reviewer's `findings.json`; `--batch` does not clear this gate). Three apps had
+    pushed and saved an owner-requested batch that publish then refused.
+  - `insert-gallery` proves the screen is selected by the Properties pane's "Screen" header when no
+    tree item carries `aria-selected` (Studio stopped setting it).
+  - the clip check skips text drawn in its own fill colour (transparent tap-target buttons); a fixture
+    DOM run confirms it.
+- `canvas-mcp.py diff` / `sync --diff`: a control version suffix alone (`Button@0.0.45` / `Button`) is
+  counted as ignored, not reported (one sync reported all 244 controls); `--strict` reports it.
+- `scripts/hooks/check-pa-yaml.mjs`: `Select(<button>)` before a busy flag is a write only when that
+  button's `OnSelect` writes; a read-only loader is no longer reported as a double write.
+- `check-canvas-overlap.mjs` resolves `Index([a, b, c], k).Value` over a literal table (35 nav buttons
+  placed that way were skipped).
+
+**References**
+
+- `canvas-controls-and-patterns.md`: button caption sizes and units (the note that modern button text
+  "scales with Height" was wrong), a modern-or-classic Button table (light selected fill, padding,
+  disabled state, accessible name, wrapping), the disabled and read-only state pattern, guard plus
+  idempotent write (natural-key check), the final status write never across a `Select()`, classic
+  Label without `BorderRadius`, classic Button without `AccessibleLabel` or `Wrap`.
+- `power-fx-and-pa-yaml.md` 5: two delegation warnings and their rewrites (`IsBlank(var) || col = var`;
+  a `With()` record alias field named like a column).
+- `code-apps.md`: the date display component, the publisher prefix fixed by the first push,
+  `power.config.json` hygiene for reused apps.
+- `alm-pipelines.md` 7: environment variable defaults travel in every export; scan the zips.
+- `reporting.md` 4: date-shifted test runs, data quality on periodic confirmations (latest due row),
+  validate then render, the export API refused where the deploy API is not.
+- `security-and-access.md`: audit live vs spec vs documented matrix, platform-added SharePoint
+  privileges, `RetrieveRolePrivilegesRole` is unbound, business unit and owner team naming, team moves
+  (roles dropped, rows moved by a system job), Assign over custom parental cascades.
+- `dataverse-web-api.md` 12: `$filter` across lookups stops at two hops; FetchXML does not.
+- `tooling-and-auth.md` 5: one-item arrays, a one-line pipeline returning a string, Git Bash `"\${s}"`.
+- `browser-verification.md` 8, `canvas-layout.md` 2, `canvas-shipping.md` 4 (staging whole screens),
+  `orchestration.md` 7 (the lead sets the reviewer's fixture; critique claims cite a measurement),
+  `assets/templates/reviewer-prompt.md` (the required JSON skeleton with `reviewer` and `builder` at
+  the top, and the fixture line), `interfaces.md` (0.60.0 row), `tools.md`.
+
 ## [0.59.0] - 2026-12-03
 
 Lessons from six template builds (canvas, code apps, flows, Dataverse schema, Fabric and Power BI),

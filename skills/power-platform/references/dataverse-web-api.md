@@ -356,6 +356,11 @@ Resolve dependents of type 60 (forms) with `systemforms(<id>)?$select=name`. Aut
 - **Clearing a lookup through `$ref`**: a `DELETE .../app_vendorid/$ref` with `If-Match: *` returned
   405 "Versioning is not supported at property level"; send it without `If-Match`.
 
+- **`$filter` across lookups stops at two hops.** `$filter=lineid/caseid/projectid/... eq ...` three
+  levels deep failed: `$filter clauses with more than 1 nested lookup are not supported` (0x8006088a).
+  FetchXML nested `link-entity` (inner) joins have no such limit and run through the same entity set:
+  `GET <entityset>?fetchXml=<url-encoded fetch>`.
+
 ## 13. Model-driven forms by script
 
 Form XML is edited through `systemforms` with `PATCH` + `If-Match: *` and published with

@@ -309,6 +309,13 @@ def around(x, y, width=150):
     return cut(x), cut(y)
 
 
+# A control's version suffix ("Button@0.0.45" in one copy, "Button" in the other) is not a difference: measured,
+# one sync reported all 244 controls of an app as changed when only the serialiser's suffix differed.
+def version_only(x, y):
+    strip = lambda v: re.sub(r"@[\d.]+$", "", (v or "").strip())
+    return x is not None and y is not None and x != y and strip(x) == strip(y)
+
+
 def diff_dirs(a_dir, b_dir, behaviour=False, restyle=False, stamp_var="gblBuild", out=print, strict=False):
     """Compare every .pa.yaml in two folders. Returns (differences, compared files, ignored defaults)."""
     names = lambda d: {f for f in os.listdir(d) if f.lower().endswith(".pa.yaml") and not f.startswith("_")}
@@ -336,6 +343,9 @@ def diff_dirs(a_dir, b_dir, behaviour=False, restyle=False, stamp_var="gblBuild"
                 continue
             if strip_stamp(x, stamp_var) == strip_stamp(y, stamp_var):
                 continue
+            if not strict and prop == "Control" and version_only(x, y):
+                ignored += 1
+                continue
             if not strict and (x is None or y is None) and SERVER_DEFAULT.match(x if y is None else y):
                 ignored += 1
                 continue
@@ -358,7 +368,7 @@ def cmd_diff(a_dir, b_dir, flags, stamp_var):
         return 2
     print("%d difference(s) in %d file(s) compared%s%s." % (
         found, compared, " (presentation properties skipped)" if ("--behaviour" in flags or "--restyle" in flags) else "",
-        "; %d server-written default(s) ignored" % ignored if ignored else ""))
+        "; %d server-written default(s) or control version suffix(es) ignored" % ignored if ignored else ""))
     return 1 if found else 0
 
 
@@ -436,6 +446,11 @@ def selftest():
                                                                           "Control: Button@0.0.45\n          Properties:\n            Visible: =false\n")})
         check("diff: a default-valued property only one side has is counted, not reported", diff_dirs(e, a, out=quiet)[0] == 0)
         check("diff: --strict reports it", diff_dirs(e, a, out=quiet, strict=True)[0] >= 1)
+        v = tree("v", {"App.pa.yaml": app_a, "Main.pa.yaml": src.replace("Button@0.0.45", "Button").replace("Label@2.1.0", "Label")})
+        fv, _, iv = diff_dirs(a, v, out=quiet)
+        check("diff: control version suffixes only (Button@0.0.45 / Button) are counted, not reported", fv == 0 and iv >= 2)
+        check("diff: a different control type is still a difference", diff_dirs(a, tree("v2", {"App.pa.yaml": app_a, "Main.pa.yaml": src.replace("Button@0.0.45", "Classic/Button@2.2.0")}), out=quiet)[0] == 1)
+        check("diff: --strict reports a version-only difference", diff_dirs(a, v, out=quiet, strict=True)[0] >= 2)
         e2 = tree("e2", {"App.pa.yaml": app_a, "Main.pa.yaml": src.replace("Control: Button@0.0.45\n          Properties:\n",
                                                                             "Control: Button@0.0.45\n          Properties:\n            Visible: =locShowGo && !locBusy\n")})
         check("diff: a formula only the source has (dropped by a refused push) is a difference", diff_dirs(e2, a, out=quiet)[0] == 1)

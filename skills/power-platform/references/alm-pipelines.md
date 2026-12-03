@@ -200,6 +200,12 @@ pac solution import --path out/solution_managed.zip --settings-file deploy/test.
   variable definitions live in the solution, while values come from the settings file (or are set
   once in the target). Do not commit a dev value into the definition's default; it becomes the
   value wherever nothing overrides it.
+- **An environment variable's DEFAULT travels in every export.** [Observed] A build kept a real
+  mailbox as a variable's default, and it shipped in both the managed and the unmanaged zip. The
+  default is product (empty, or a safe placeholder); the value is environment: a current-value row
+  created outside the solution, or the settings file. Before committing or publishing an export,
+  scan the zips for email addresses, environment URLs and ids (unzip, then grep `customizations.xml`
+  and `environmentvariabledefinitions/`); the scan found what review of the source did not.
 - **A connection id must belong to a connection that already exists in the target.** [Documented]
   Connections cannot travel in a solution. Each connection is created once per environment, and
   the settings file records its id. [Observed] For most connectors, creating the connection needed

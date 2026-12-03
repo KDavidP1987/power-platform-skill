@@ -239,6 +239,12 @@ command must also work as `powershell -File`):
 | hashtable keys (also `[ordered]@{}` and `-contains`) are case-insensitive | a column-list intersection found `CO partner object name` in a table holding `CO Partner Object Name`; the lakehouse SQL endpoint (case-sensitive names) then said "Invalid column name" | `[Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)` or `-ccontains` when names go back into SQL |
 | datetimes formatted by .NET `ToString()` | follow the machine's culture, so the same export differs by machine | format in SQL: `CONVERT(varchar, col, 126)` |
 
+| a function returning a one-item array | unrolls to a scalar at the caller | `return ,$x` |
+| `@(cmd) \| Where-Object ...` on one line | the pipeline result can come back as one string, so `$out[-1]` is one character (a token call sent one character and got 401) | assign first (`$out = @(cmd)`), then filter on the next statement |
+
+**Git Bash**: `"\${s}"` in a path is a literal `${s}` (escaped), not the variable: exports landed as
+`package${s}_*.zip`. Write `"${s}"`, and list the output folder after any loop that names files.
+
 A dot-source guard - `if ($MyInvocation.InvocationName -eq '.') { return }` after the function
 definitions - lets one script be both a runnable provisioner and a helper library. In Python,
 tools named like `canvas-mcp.py` cannot be imported by name: load them with

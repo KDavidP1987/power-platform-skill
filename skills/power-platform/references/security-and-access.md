@@ -156,6 +156,18 @@ how a roster of admins becomes enforced; a person may hold a role only through s
   application users as information, and fail only on roles someone here can change - never by a name
   list.
 
+**Audit three layers, not two.** Live privileges matched the provisioning spec in every role of five
+apps, yet the spec itself had drifted from the documented permission matrix: an admin with user-level
+read where the matrix said all, column security profiles documented and never built, a design that
+needed a write to `systemuser`. Compare live against spec AND spec against the documented matrix. Every
+new role also carries organisation-level create, read and write on the SharePoint Data tables
+(`sharepointdocumentlocation`, `sharepointsite`), added by the platform: expected, not drift.
+
+**Read a role's privileges with the unbound function.** `RetrieveRolePrivilegesRole(RoleId=<id>)` at the
+service root; the bound form `roles(<id>)/Microsoft.Dynamics.CRM.RetrieveRolePrivilegesRole()` returns
+0x80060888 "Resource not found for the segment". The response carries `PrivilegeName` and `Depth`
+directly, which makes before/after depth comparisons one call per role.
+
 ## 6. Ownership and depth in a single business unit
 
 - **Ownership (User vs Organization) is fixed when the table is created.** Rows that need row-level
@@ -177,6 +189,19 @@ how a roster of admins becomes enforced; a person may hold a role only through s
   depth from the table's ownership before sending.
 - **A new role reads back with four SharePoint privileges** the platform adds by default. A verifier
   comparing a role "exactly as specified" should allow-list them, not fail.
+
+**Business units and owner teams.**
+
+- **An owner team can never share its unit's name.** Every business unit has a default team carrying
+  the unit's name, and team names are unique per unit, so moving an owner team into a unit of the
+  same name failed: `Duplicate record exists ... unique index 'ndx_TeamName_BusinessUnitId'`. Name
+  units and teams differently, and add `isdefault eq false` to any owner-team lookup by name.
+- **Moving a team drops its roles, and its rows follow later.** `team.businessunitid` can be updated,
+  but the team loses its security roles (roles are per unit: re-add the copy from the new unit), and
+  the rows it owns move to the new unit in an asynchronous system job: a read-back seconds later still
+  showed the old unit; a re-plan a minute later showed all 48 moved. Read back after the job.
+- **Assign does not cascade over custom parental relationships created with only Share, Unshare,
+  Reparent and Delete cascades.** Team ownership of a parent then needs an assignment per child table.
 
 ## 7. Record sharing: rows invisible to the person they address
 

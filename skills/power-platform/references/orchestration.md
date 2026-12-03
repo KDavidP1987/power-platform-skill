@@ -322,7 +322,13 @@ else is the agent's work.
    the driver measures horizontal scroll after every resize and fails the step when the page is
    wider than the window. Truncation counts: text cut with an ellipsis where the full value matters
    to the task is a defect at phone width, not a pass.
-3. **An independent reviewer, read-only and time-boxed.** A fresh helper with no build context,
+3. **The lead sets the reviewer's fixture first.** The reviewer cannot write, so it can only reach
+   what the signed-in persona already owns: a builder's walk restore left the persona owning no
+   record, and 7 of 25 of the reviewer's screenshot steps failed on the main task. Before starting the
+   reviewer, the lead puts a persona with reachable records in place (named in the prompt) and
+   restores it afterwards. Design critique claims cite a measurement from the player (a critique said
+   "buttons 15 px", the reviewer measured 11-12 px).
+   **An independent reviewer, read-only and time-boxed.** A fresh helper with no build context,
    using `assets/templates/reviewer-prompt.md`: one walk call over the scenarios without the write
    ones (`--skip-writes`), its own read-only look at both widths, the write paths judged from the
    lead's walk results and Dataverse, `seed-data.py check`, the critique against the prototype, and
@@ -360,6 +366,10 @@ which defeated the gate. So:
 - the builder never writes `findings.json`; the reviewer does, with a `reviewer` field that is not
   the builder. From 0.59.0 the publish gate treats a findings file without one, or written by the
   builder, as missing (use `--unreviewed "<reason>"`, which is recorded);
+- `canvas-browser.mjs studio`, `save` and `publish --check` print a PREFLIGHT line when the next
+  publish would be refused, before any push: three apps pushed and saved an owner-requested batch,
+  then publish refused (a findings file in the old schema, or builder-named), and `--batch` does not
+  clear the review gate (only `--unreviewed "<reason>"` does);
 - the file is `{"reviewer": "...", "builder": "...", "findings": [...]}` (a bare array no longer
   counts); `builder` may also come from the config's `builder` key or `CANVAS_BUILDER`;
 - walk results now default to the OS temp folder (or the config's `workDir`), and a reviewer cannot

@@ -37,7 +37,7 @@ copying a working control from the same app.
 
 | Control | Does NOT take | Use instead / note |
 |---|---|---|
-| Modern Button | `Tooltip` (hard bind error), `Size`, `TabIndex`, `Weight` | `AccessibleLabel`; text scales with `Height`; focusable by default |
+| Modern Button | `Tooltip` (hard bind error), `Size`, `TabIndex`, `Weight`, `DisabledColor`, `DisabledFill` | `AccessibleLabel`; `FontSize` is in **pixels** (classic `Size` is points) and the caption does **not** scale with `Height`: set it (below); 12 px padding a side; focusable by default |
 | Modern Button, `Appearance` Secondary | honours `BasePaletteColor` (computed colours identical for two palettes) | switch `Appearance` (Primary honours the palette) to signal state |
 | Modern TextInput | `Default`, `HintText`, `Format`, `Size`, `VerticalAlign`, `DelayOutput`; `Mode: =TextMode.MultiLine` compiles and is ignored (one line) | `Value`, `Placeholder`, read back as `.Value`; `TriggerOutput` (section 2); pad instead of aligning; `Mode: ='TextInputCanvas.Mode'.Multiline` |
 | NumberInput | `Size` | `FontSize`; do not use it for data entry - a click on Save straight after typing writes the previous value; use a classic TextInput with `Format: =TextFormat.Number` (section 3) |
@@ -46,13 +46,40 @@ copying a working control from the same app.
 | Modern DatePicker | - | `SelectedDate`; the control is `DatePicker`, not `DatePickerCanvas` |
 | ComboBoxDataField | `DisplayName`, `Value` | `FieldName`, `FieldType`, `FieldDisplayName`; the control is not `ComboBoxField` |
 | Classic CheckBox | `AccessibleLabel` | its `Text` is the accessible name |
-| Classic Label | `AccessibleLabel` | `Text` is the name; takes `Tooltip`; a clickable Label needs `TabIndex: =0` |
+| Classic Label | `AccessibleLabel`, `BorderRadius` ("Unknown property" on Label@2.5.1) | `Text` is the name; takes `Tooltip`; a clickable Label needs `TabIndex: =0` |
+| Classic Button | `AccessibleLabel`, `Wrap` | its caption is its accessible name (a walk keyed on a label needs the caption); a tooltip goes in `Tooltip`; a caption too wide for one line wraps by itself and is cut vertically |
 | Classic DropDown | - | takes `Tooltip` |
 
 - **Fluent "Subtle" buttons are unreadable on dark bars.** On a navy header they rendered grey chips
   with unreadable text. Navigation items, tabs and back-links built as classic Labels with an
   explicit `Color`, an `OnSelect` and `TabIndex: =0` gave guaranteed contrast. A count badge can live
   in the label text ("Approvals (3)", capped at "9+") without re-laying out every screen.
+- **Button captions: size them, and read every state.** Four apps passed a design critique with
+  button captions smaller than their body text, and the owner found every caption except
+  white-on-filled hard to read. A modern Button's `FontSize` is in pixels: `13` measured 13 px beside
+  14.7 px body text. Use about 17 px in 40-48 px buttons, 16 px in 32-38 px ones, never under 15 px;
+  a classic Button's `Size` is points: 13 pt at 40 px and taller, never under 11 pt. Text and fill
+  reach 4.5:1 in every state the button can show (selected, hover, pressed, disabled), and a border
+  that marks the control 3:1. `check-canvas-format.mjs` reads both units and the padding (rule 10).
+- **Modern or classic Button: choose by what the caption needs.**
+
+  | Need | Modern Button | Classic Button |
+  |---|---|---|
+  | A light fill to mark the selected item | drew dark slate, 3.0:1 (a light palette on Primary renders dark grey) | the fill you set; measured 14.67:1 |
+  | A tight row (five captions in a 360 px phone bar) | 12 px padding a side: 15 px captions did not fit | 2 px padding: they fit |
+  | A readable disabled state | none: no `DisabledColor`/`DisabledFill`, Fluent draws 1.65:1 | `DisabledColor`/`DisabledFill` you choose |
+  | A screen-reader name other than the caption | `AccessibleLabel` | none: the caption is the name (`Tooltip` holds the rest) |
+  | A long caption | stays on one line | wraps by itself and is cut vertically: size it to fit one line |
+
+  Converting modern to classic by a push kept the z-order (the order check read "order ok"). Walks
+  that click by accessible label need the new names, and only the 390 px clip check caught a
+  caption that wrapped and was cut.
+- **Disabled and read-only states.** Under a rule that every caption is readable, a disabled modern
+  Button cannot comply (above). What worked, best first: hide the edit actions on a read-only record
+  and show a readable notice of why ("Approved: this week cannot be changed"; a measured app then
+  had no visible disabled button at all); or keep the action enabled and refuse with the reason when
+  pressed; or use a classic Button with a readable disabled pair. `check-canvas-format.mjs` warns on
+  a modern Button whose `DisplayMode` can be `Disabled`.
 - **`TabIndex`/`FocusedBorderThickness` on classic Button and DropDown** were reported rejected in
   one review and not re-tested; check with `describe_control` before mass-applying.
 - **Image, Icon and Gallery need an explicit `AccessibleLabel`** - there is no text to fall back on.
@@ -628,6 +655,16 @@ copying a working control from the same app.
   not help: each tap queues its own Select, and the first run sets and clears the flag before the
   second starts (a real double click wrote two requests). Set the flag in the VISIBLE button before
   `Select(hidden)`, and let the hidden button run only while the flag is set.
+- **A guard is not idempotence: check the natural key before the write too.** A busy flag stops
+  overlapping taps, not a second tap that starts after the first save finished and cleared it: a
+  "Save leave" ran twice and only an overlap check refused the second. Before the `Patch`, look up
+  the row by its natural key (person + date + type) and update it, or refuse with a notice, instead
+  of creating another. Prove it with the walk verb `dblclick` and a row count.
+- **The final status write goes last, and never across a `Select()` boundary.** `Select()` queues: a
+  chain `Select(btnSaveMeasures); Select(btnSaveSummary); Patch(Header, ..., {Status: "Submitted"})`
+  ran the status write BEFORE the queued saves, so the record read Submitted while the child saves
+  were still to run, and their errors escaped the caller's `IfError`. Do the child writes inline (a
+  named formula or `With`), check them, then write the status in the same formula.
 - **Never ship an action whose processing flow is not built.** A request the app records but nothing
   processes waits forever, and here it also blocked the person's next request.
 

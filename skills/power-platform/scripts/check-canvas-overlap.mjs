@@ -295,6 +295,20 @@ export function analyse(files, { screenWidth = 1366, screenHeight = 768 } = {}) 
       }
       case 'id': return consts.has(n.v) ? plain(consts.get(n.v)) : null;
       case 'mem': {
+        // Index([a, b, c], k).Value over a literal table (a nav bar's positions): measured, 35 buttons placed
+        // this way were all skipped. Each k the index can take picks its element.
+        if (n.o.t === 'call' && /^index$/i.test(n.o.name) && n.name === 'Value' && n.o.args.length === 2 && n.o.args[0].t === 'table') {
+          const ks = num(n.o.args[1], c, depth + 1);
+          if (!ks) return null;
+          const out = [];
+          for (const k of ks) {
+            const el = n.o.args[0].xs[Math.round(k.v) - 1];
+            const vs = el && num(el, c, depth + 1);
+            if (!vs) return null;
+            for (const x of vs) out.push({ v: x.v, as: [...k.as, ...x.as], why: [...new Set([...k.why, ...x.why])] });
+          }
+          return out.length ? uniq(out) : null;
+        }
         if (n.o.t !== 'id') return null;
         const root = n.o.v;
         if (root === 'Parent') return parentDim(c, n.name, depth + 1);
@@ -727,6 +741,13 @@ function selftest() {
     '      lyX = (lyW - 1348 * lyK) / 2;'].join('\n');
   const rc = analyse([{ path: 'App.pa.yaml', text: APPC }, { path: 'c.pa.yaml', text: scr(L('lblA', { X: '=lyX + 24 * lyK', Width: '=300 * lyK' }), B('btnB', { X: '=lyX + 200 * lyK', Width: '=120 * lyK' })) }]);
   if (rc.stats.resolved !== 2 || !rc.findings.some((f) => f.code === 'overlap')) fails.push(`comment before lyW: resolved ${rc.stats.resolved} of 2, findings [${rc.findings.map((f) => f.code).join(', ')}]`);
+  // Index([...], k).Value over a literal table resolves (nav buttons placed from one list of positions): two
+  // buttons at positions 1 and 2 of [0, 100] are compared, and two at the same index overlap.
+  const ri = analyse([{ path: 'App.pa.yaml', text: APP }, { path: 'i.pa.yaml', text: scr(B('btnA', { X: '=Index([20, 200], 1).Value' }), B('btnB', { X: '=Index([20, 200], 2).Value' })) }]);
+  const rj = analyse([{ path: 'App.pa.yaml', text: APP }, { path: 'j.pa.yaml', text: scr(B('btnA', { X: '=Index([20, 200], 1).Value' }), B('btnB', { X: '=Index([20, 200], 1).Value + 10' })) }]);
+  if (ri.stats.resolved !== 2 || ri.findings.length || rj.stats.resolved !== 2 || !rj.findings.some((f) => f.code === 'overlap')) {
+    fails.push(`Index over a literal table: resolved ${ri.stats.resolved}/${rj.stats.resolved} of 2, findings [${ri.findings.map((f) => f.code)}] / [${rj.findings.map((f) => f.code)}]`);
+  }
   // The floor: unresolvable geometry is counted, not passed silently.
   const r = analyse([{ path: 's.pa.yaml', text: scr(L('lblA', { X: '=Rand() * 10' })) }]);
   if (r.stats.resolved !== 0 || r.stats.skipped !== 1 || r.stats.skippedControls.length !== 1) fails.push('an unresolvable X must be counted as skipped and named');
@@ -740,7 +761,7 @@ function selftest() {
   if (thinFiles(rh.stats).length) fails.push('per-file floor: exactly half resolved is not under half');
   const diffNote = diffModeSelftest(fails);
   const ok = fails.length === 0;
-  console.log(ok ? `selftest ok: ${CASES.length} layouts decided as expected (overlaps, exclusive conditions, modal (clickable backdrops too), access-denied cover, card and row backgrounds, text over a clickable shape, click pad, empty state, gallery rows, edges), layout constants after a comment, the skip floor and the per-file floor; ${diffNote}`
+  console.log(ok ? `selftest ok: ${CASES.length} layouts decided as expected (overlaps, exclusive conditions, modal (clickable backdrops too), access-denied cover, card and row backgrounds, text over a clickable shape, click pad, empty state, gallery rows, edges), layout constants after a comment, Index over a literal table, the skip floor and the per-file floor; ${diffNote}`
     : `selftest FAILED:\n  ${fails.join('\n  ')}`);
   process.exit(ok ? 0 : 1);
 }

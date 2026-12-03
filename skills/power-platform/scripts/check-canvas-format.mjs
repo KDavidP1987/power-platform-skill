@@ -44,6 +44,12 @@
 //    shorter than one line (text-cut-vertically), or a one-line box whose data can wrap
 //    (one-line-box-wraps: set Wrap false + Tooltip), shows centred text cut at the top and the bottom.
 //
+// 10. BUTTON CAPTIONS. A modern Button's FontSize is in PIXELS and a classic Button's Size in POINTS. A caption under
+//    15 px (modern) or 11 pt (classic) is an error; under the size its height needs (modern ~17 px at 40-48 px, 16 at
+//    32-38; classic 13 pt at 40 px+, 12 at 32-38) a warning. A literal caption must fit one line inside the button's
+//    padding (modern 12 px a side, classic 2 px). Hover, pressed and disabled colour pairs that are set must reach
+//    4.5:1 (3:1 for large text), and a modern Button that can be disabled is warned (no DisabledColor exists).
+//
 // 9. FORMAT STRINGS. Two Text() format masks render wrong in the player and pass every compile:
 //    a "%" in the mask does not multiply by 100 as Excel's does (Text(0.494, "0.0%") shows "0.5%",
 //    seen in three apps), and a decimal part of only "#" keeps the separator on a whole number
@@ -76,6 +82,12 @@ export const DEFAULTS = {
 // 0.56 em per character - wider than typical mixed-case text (about 0.5 em), so the estimate errs
 // toward "does not fit". Semibold or bold is 6% wider. A wrapped box loses part of each line to
 // word breaks: 10% of the multi-line width is held back.
+// Button captions (10). Modern Button FontSize is in PIXELS, classic Button Size in POINTS. The caption floor and the
+// size a button of a given height needs were measured in the player beside 14.7 px body text: 13 px read smaller than
+// the body copy, ~17 px read right in 40-48 px buttons, 16 px in 32-38 px ones. Modern Button pads its caption 12 px a
+// side (getComputedStyle); classic Button 2 px unless PaddingLeft/PaddingRight say otherwise.
+export const BUTTON_CAPTION = { modernFloorPx: 15, classicFloorPt: 11, modernPadPx: 12, classicPadPx: 2,
+  modernFor: (h) => (h >= 40 ? 17 : h >= 32 ? 16 : 15), classicFor: (h) => (h >= 40 ? 13 : h >= 32 ? 12 : 11) };
 export const MODEL = { pxPerPt: 4 / 3, unknownEm: 0.56, boldFactor: 1.06, wrapLoss: 0.9, glyphLine: 1.15, cutTolerance: 3 };   // glyphLine: rendered Arial line / font px, measured in the player 2026-10-07
 const NARROW = { ' ': 0.27, i: 0.24, l: 0.24, j: 0.24, "'": 0.2, '.': 0.27, ',': 0.27, ':': 0.27, ';': 0.27, '!': 0.3, '|': 0.25,
   f: 0.32, t: 0.35, r: 0.35, I: 0.27, '(': 0.32, ')': 0.32, '-': 0.36, '/': 0.4 };
@@ -1117,6 +1129,71 @@ export function analyse(files, { schema = null, screenWidth = 1366, screenHeight
     } else if (unsure) skip(unsure);
     else stats.contrastExamined++;
   }
+  // ---- button captions: size against height, one-line fit, and contrast in every state that is set ----
+  // Measured: four apps passed a design critique with button captions smaller than the body text, and the
+  // owner found every caption but white-on-filled hard to read. A modern Button's FontSize is px, not pt.
+  const MODERN_BTN = /^(Button|ModernButton)(@|$)/i, CLASSIC_BTN = /^Classic\/Button(@|$)/i;
+  for (const c of all) {
+    const modern = MODERN_BTN.test(c.control), classic = CLASSIC_BTN.test(c.control);
+    if ((!modern && !classic) || hidden(c) || !textOf(c)) continue;
+    const key = modern ? 'FontSize' : 'Size', unit = modern ? 'px' : 'pt';
+    const H = prop(c, 'Height'), W = prop(c, 'Width');
+    const raw = c.props[key] ? prop(c, key) : null;
+    if (raw !== null && raw > 0) {
+      const floor = modern ? BUTTON_CAPTION.modernFloorPx : BUTTON_CAPTION.classicFloorPt;
+      const rec = H === null ? floor : (modern ? BUTTON_CAPTION.modernFor : BUTTON_CAPTION.classicFor)(H);
+      if (raw < rec) {
+        findings.push({ level: raw < floor ? 'error' : 'warn', code: 'button-caption-small', file: c.file, line: c.props[key].line || c.line, control: c.name,
+          msg: `${c.name}: caption ${key} ${raw} ${unit}${modern ? '' : ` (${Math.round(raw * MODEL.pxPerPt)} px)`} in a ${H ?? '?'} px high button` +
+            `${raw < floor ? ` is below the ${floor} ${unit} floor` : ` is smaller than the ${rec} ${unit} a button this high needs`}; it reads smaller than body text. ` +
+            (modern ? 'A modern Button\'s FontSize is in PIXELS (not points): use ~17 for 40-48 px buttons, 16 for 32-38 px, never under 15.'
+              : 'A classic Button\'s Size is in POINTS: use 13 for 40 px and taller, 12 for 32-38 px, never under 11.') });
+      }
+      const t = lit(c.props.Text?.v);
+      if (t && W !== null) {
+        const px = modern ? raw : raw * MODEL.pxPerPt;
+        const pad = modern ? 2 * BUTTON_CAPTION.modernPadPx
+          : (c.props.PaddingLeft ? prop(c, 'PaddingLeft') ?? BUTTON_CAPTION.classicPadPx : BUTTON_CAPTION.classicPadPx) + (c.props.PaddingRight ? prop(c, 'PaddingRight') ?? BUTTON_CAPTION.classicPadPx : BUTTON_CAPTION.classicPadPx);
+        const fw = c.props.FontWeight?.v || '';
+        const weight = /FontWeight\.(Semibold|Bold)/i.test(fw) || (modern && !/FontWeight\.(Normal|Lighter)/i.test(fw)) ? MODEL.boldFactor : 1;
+        const need = Math.ceil(emOf(t) * px * weight), room = Math.round(W - pad);
+        if (need > room) {
+          findings.push({ level: 'error', code: 'button-caption-overflow', file: c.file, line: c.props.Width?.line || c.line, control: c.name,
+            msg: `${c.name}: "${t}" needs about ${need} px at ${raw} ${unit} but the button leaves ${room} px (${W} wide less ${pad} px of padding` +
+              `${modern ? ': a modern Button pads 12 px a side' : ''}). ${modern ? 'The caption is cut' : 'A classic Button wraps it onto a second line and cuts it vertically'}. ` +
+              'Widen the button, shorten the caption, or use a classic Button (2 px padding) where width is tight, such as a phone bottom bar.' });
+        }
+      }
+    }
+    // Every state the source sets is read: hover, pressed and disabled pairs (a state not set is drawn by the
+    // platform from the base colours and is not knowable here).
+    const sz = raw !== null ? (modern ? raw / MODEL.pxPerPt : raw) : null;
+    const need = sz !== null && (sz >= 18 || (sz >= 14 && /FontWeight\.Bold/.test(c.props.FontWeight?.v || ''))) ? 3 : 4.5;
+    for (const [state, fk, bk] of [['normal', 'Color', 'Fill'], ['hover', 'HoverColor', 'HoverFill'], ['pressed', 'PressedColor', 'PressedFill'], ['disabled', 'DisabledColor', 'DisabledFill']]) {
+      if (state === 'normal' && (classic || !c.props.Color || !c.props.Fill)) continue;   // classic: the text contrast pass reads it
+      if (state !== 'normal' && !c.props[fk] && !c.props[bk]) continue;
+      const fg = opts(c, c.props[fk] ? fk : 'Color'), bg = opts(c, c.props[bk] ? bk : 'Fill');
+      if (!fg || !bg || [...fg, ...bg].some((x) => !x.rgba) || bg.some((x) => x.rgba[3] < 1)) continue;
+      let worst = null;
+      for (const a of fg) for (const b of bg) {
+        if (a.tag && b.tag && a.tag.cond === b.tag.cond && a.tag.i !== b.tag.i) continue;
+        const r = contrastRatio(a.rgba[3] < 1 ? over(a.rgba, b.rgba) : a.rgba, b.rgba);
+        if (!worst || r < worst.r) worst = { r, fg: a.rgba, bg: b.rgba };
+      }
+      if (worst && worst.r < need) {
+        findings.push({ level: 'error', code: 'button-state-contrast', file: c.file, line: (c.props[fk] || c.props[bk] || {}).line || c.line, control: c.name,
+          msg: `${c.name}: in its ${state} state the caption is ${rgbaText(worst.fg)} on ${rgbaText(worst.bg)}, ${worst.r.toFixed(2)}:1; every state a caption is shown in needs ${need}:1. ` +
+            (state === 'disabled' ? 'Darken DisabledColor (or lighten DisabledFill), or hide the action and show a readable notice of why it is not available.' : `Set ${fk} and ${bk} to a pair that reads.`) });
+      }
+    }
+    // A modern Button has no DisabledColor/DisabledFill: Fluent draws a disabled one at about 1.65:1 (measured).
+    if (modern && /DisplayMode\.Disabled/.test(c.props.DisplayMode?.v || '')) {
+      findings.push({ level: 'warn', code: 'modern-button-disabled', file: c.file, line: c.props.DisplayMode.line || c.line, control: c.name,
+        msg: `${c.name}: a modern Button can be disabled here, and Fluent draws a disabled caption at about 1.65:1 with no DisabledColor/DisabledFill to fix it. ` +
+          'Hide the action on read-only records and show a readable notice of why, keep it enabled and refuse with a reason, or use a classic Button with a readable DisabledColor/DisabledFill ' +
+          '(references/canvas-controls-and-patterns.md, "Disabled and read-only states").' });
+    }
+  }
   // ---- modern buttons whose appearance draws dark text on what is behind them ----
   // Secondary, Subtle and Transparent take their text colour from the theme (dark ink) and have no explicit
   // Fill or Color to compare, so the contrast pass above never sees them. Measured: a Secondary Delete
@@ -1598,7 +1675,7 @@ function selftest() {
   expect('name: button named by its text', free([['btnSave', 'Button', { ...box, Text: '="Save"', OnSelect: '=Set(x, 1)' }]]), []);
   expect('name: button with no text', free([['btnGo', 'Button', { ...box, Text: '=""', OnSelect: '=Set(x, 1)' }]]), ['no-accessible-name']);
   expect('name: classic button with no text', free([['btnOverlay', 'Classic/Button', { ...box, Text: '=""', OnSelect: '=Set(x, 1)' }]]), ['no-accessible-name']);
-  expect('name: classic button named by its text', free([['btnOverlay', 'Classic/Button', { ...box, Text: '="Open order"', OnSelect: '=Set(x, 1)' }]]), []);
+  expect('name: classic button named by its text', free([['btnOverlay', 'Classic/Button', { ...box, Size: '=13', Text: '="Open order"', OnSelect: '=Set(x, 1)' }]]), []);
   expect('name: hidden input', free([['txtOld', 'TextInput', { ...box, Visible: '=false' }]]), []);
   expect('name: label that does not contain the caption', free([['btnAdd', 'Button', { ...box, Text: '="Add manual actual"', AccessibleLabel: '="Record a cost"', OnSelect: '=Set(x, 1)' }]]), ['label-not-in-name']);
   expect('name: label that starts with the caption', free([['btnAdd', 'Button', { ...box, Text: '="Add manual actual"', AccessibleLabel: '="Add manual actual - opens the cost form"', OnSelect: '=Set(x, 1)' }]]), []);
@@ -1608,6 +1685,24 @@ function selftest() {
   expect('button: Secondary on a navy band', band('Secondary'), ['button-appearance-on-dark']);
   expect('button: Primary on a navy band', band('Primary'), []);
   expect('button: Secondary on white', free([['btnDel', 'Button@0.0.45', { X: '=20', Y: '=10', Width: '=120', Height: '=40', Text: '="Delete"', OnSelect: '=Set(x, 1)', Appearance: "='ButtonCanvas.Appearance'.Secondary" }]]), []);
+  // Button captions (10): px for modern FontSize, pt for classic Size, 12 px padding a side on modern, every set state.
+  const btn = (ctl, extra) => free([['btnSave', ctl, { X: '=20', Y: '=20', Width: '=160', Height: '=44', Text: '="Save"', OnSelect: '=Set(x, 1)', ...extra }]]);
+  expect('caption: modern FontSize 13 px is under the floor', btn('Button@0.0.45', { FontSize: '=13' }), ['button-caption-small'],
+    (r) => (r.findings.find((f) => f.code === 'button-caption-small').level === 'error' ? null : 'not an error'));
+  expect('caption: modern FontSize 15 px in a 44 px button is under the 17 it needs (warn)', btn('Button@0.0.45', { FontSize: '=15' }), ['button-caption-small'],
+    (r) => (r.findings.find((f) => f.code === 'button-caption-small').level === 'warn' ? null : 'not a warning'));
+  expect('caption: modern FontSize 17 px in a 44 px button', btn('Button@0.0.45', { FontSize: '=17' }), []);
+  expect('caption: modern FontSize is px, so 13 is not read as 17 px (points)', btn('Button@0.0.45', { FontSize: '=13', Height: '=30' }), ['button-caption-small']);
+  expect('caption: classic Size 10 pt is under the floor', btn('Classic/Button', { Size: '=10' }), ['button-caption-small']);
+  expect('caption: classic Size 13 pt in a 44 px button', btn('Classic/Button', { Size: '=13' }), []);
+  expect('caption: no size set is not judged', btn('Button@0.0.45', {}), []);
+  expect('caption fit: modern pads 12 px a side - "Submit for approval" at 17 px in 160 px is cut', btn('Button@0.0.45', { FontSize: '=17', Text: '="Submit for approval"' }), ['button-caption-overflow']);
+  expect('caption fit: the same caption in a 2 px-padded classic button at 11 pt fits', btn('Classic/Button', { Size: '=11', Height: '=30', Text: '="Submit for approval"' }), []);
+  expect('caption fit: room for it in 240 px', btn('Button@0.0.45', { FontSize: '=17', Width: '=240', Text: '="Submit for approval"' }), []);
+  expect('state: a classic disabled pair at 1.6:1', btn('Classic/Button', { Size: '=13', Color: '=Color.White', Fill: '=clrNavy', DisabledColor: '=RGBA(160, 160, 160, 1)', DisabledFill: '=RGBA(220, 220, 220, 1)' }), ['button-state-contrast']);
+  expect('state: a readable disabled pair', btn('Classic/Button', { Size: '=13', Color: '=Color.White', Fill: '=clrNavy', DisabledColor: '=clrInk', DisabledFill: '=RGBA(220, 220, 220, 1)' }), []);
+  expect('state: hover fill only, against the base text colour', btn('Classic/Button', { Size: '=13', Color: '=Color.White', Fill: '=clrNavy', HoverFill: '=RGBA(200, 210, 230, 1)' }), ['button-state-contrast']);
+  expect('state: a modern Button that can be disabled is warned', btn('Button@0.0.45', { FontSize: '=17', DisplayMode: '=If(locBusy, DisplayMode.Disabled, DisplayMode.Edit)' }), ['modern-button-disabled']);
   if (widthFloor('lyW = Max(1230, App.Width);') !== 1230 || widthFloor('lyW = Max(App.Width - 18, 320);') !== 0) fails.push('widthFloor: Max(1230, App.Width) is a 1230 floor; Max(App.Width - 18, 320) is none');
   // Contrast: grey 150 on the default white screen is 2.96:1, grey 130 is 3.95:1 (fails normal, passes large).
   expect('contrast: light grey on white', free([['lblHint', 'Label', { ...box, Text: '="Due"', Color: '=RGBA(150, 150, 150, 1)' }]]), ['low-contrast'],
@@ -1770,7 +1865,7 @@ function selftest() {
   try { parseFx(`="It""s " & ThisItem.'Due Date' & Text(Now(), "yyyy") // note\n`); parseFx('=Set(a, 1); Set(b, 2)'); } catch (e) { fails.push('parser: ' + e.message); }
   const diffNote = diffModeSelftest(fails);
   const ok = fails.length === 0;
-  console.log(ok ? `selftest ok: ${CASES.length} gallery cases, flexible-height, detail-pane, no-theme, floor, per-table, Selected, With, collection, 4 list, 14 name, 15 contrast, 6 literal-fit, 2 vertical-fit, 5 build-stamp, 4 phone-width, ${fmtCases.length + 1} format-string, comment-before-layout, vacuity, per-file floor and control-trap cases decided as expected; ${diffNote}`
+  console.log(ok ? `selftest ok: ${CASES.length} gallery cases, flexible-height, detail-pane, no-theme, floor, per-table, Selected, With, collection, 4 list, 14 name, 15 contrast, 14 button-caption (px vs pt, height, padding fit, every set state), 6 literal-fit, 2 vertical-fit, 5 build-stamp, 4 phone-width, ${fmtCases.length + 1} format-string, comment-before-layout, vacuity, per-file floor and control-trap cases decided as expected; ${diffNote}`
                  : `selftest FAILED:\n  ${fails.join('\n  ')}`);
   process.exit(ok ? 0 : 1);
 }

@@ -105,6 +105,11 @@ export const MEASURE = {
     // overflow is not counted by scrollHeight (the top half is negative overflow), so the vertical test
     // measures the rendered text against its nearest clipping ancestor instead.
     const out = []; const seen = new Set();
+    // Text drawn in its own fill colour (or fully transparent) is not a caption anyone reads: a transparent
+    // full-row button used as a tap target (Color = Fill) was reported as a clipped caption. Skipped.
+    const rgb = (c) => { const m = String(c || '').match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+%?))?/); return m ? { v: m.slice(1, 4).map(Number).join(','), a: m[4] == null ? 1 : parseFloat(m[4]) / (/%$/.test(m[4]) ? 100 : 1) } : null; };
+    const fillOf = (el) => { for (let c = el; c && c !== document.documentElement; c = c.parentElement) { const b = rgb(getComputedStyle(c).backgroundColor); if (b && b.a > 0) return b; } return null; };
+    const unseen = (el, cs) => { const t = rgb(cs.color); if (t && t.a === 0) return true; const f = fillOf(el); return !!(t && f && t.v === f.v); };
     const clipBox = (el) => {
       for (let c = el; c && c !== document.body; c = c.parentElement) {
         const s = getComputedStyle(c);
@@ -119,6 +124,7 @@ export const MEASURE = {
       const cs = getComputedStyle(el);
       if (cs.visibility === 'hidden' || cs.display === 'none') continue;
       if (el.clientWidth < 2 || el.clientHeight < 2) continue;
+      if (unseen(el, cs)) continue;                                     // text colour = its fill: a tap target
       const rr = el.getBoundingClientRect();
       if (rr.bottom < 0 || rr.top > innerHeight) continue;             // below the fold
       const fs = parseFloat(cs.fontSize) || 13;
