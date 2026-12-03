@@ -101,12 +101,33 @@
 //        and after the fix batch has shipped until a new batch is declared (--batch "<what>"; exit 10);
 //        exit 11 when "Publish this version" is still open in any Studio tab after the wait;
 //        a SharePoint list form app's "Publish to SharePoint" is recognised and clicked the same way
+//   create --resume: attach to the held browser and finish a create that stopped after the app existed
+//        (settings, data sources, reopen proof); --lock-wait <ms> (default 600000) waits out the edit lock the
+//        browser itself still holds on a reopen instead of exiting 4.
 //   create: reopens the saved app and reads its Data pane; re-adds a missing table once, then fails
 //        (exit 4) naming it. --no-verify-sources skips the check.
 //        --keep-browser   close-studio: release the edit lock but leave the browser running
 //        --expect a,b     second-tab: control names to wait for
 //        --selectors <path>  UI anchor table (default: the skill's assets/selectors.json)
 //        --player-only | --studio-only | --record   doctor: limit the surfaces / write lastVerified dates
+//        --playwright <dir>   resolve Playwright from this folder (or its node_modules) first
+//        --show-navbar    play/walk: keep the player's host bar (tenant logo, signed-in name and photo); by
+//                         default the player opens with hidenavbar=true so no capture shows them
+//   Output: with no --out, captures and results go to <workDir>/browser when the config names a "workDir",
+//        else to the OS temp folder (canvas-browser/); never into the repo.
+//   One browser per profile: every launch takes <profile>/canvas-browser.lock for the life of the browser.
+//        A second launch while a live process holds it stops with PROFILE IN USE (exit 5) naming the holder
+//        (walk/play/check instead run on a copy of the profile); "Opening in existing browser session" is
+//        a hard stop too. A lock whose process has ended is reclaimed.
+//   Wrong app: save, dirty, publish and close-studio refuse (exit 14) when the held Studio's app id (from
+//        its URL) or its window title is not the --config app's; publish counts only this app's publishes.
+//   Review gate: docs/review/findings.json counts only with a "reviewer" that is not the builder ("builder"
+//        field, the config's "builder", or CANVAS_BUILDER); self-written findings count as missing.
+//   walk/play: a red error banner in the player's notification bar (outside the app frame and the console,
+//        e.g. "Invalid operation: division by zero.") fails the walk (exit 4).
+//   `studio` is the browser HOLDER: start it in the background without a `timeout` wrapper (a timeout kills
+//        the browser with it and the next attach fails ECONNREFUSED); time-limit the attaching commands only.
+//   `play --port N` opens no remote-debugging port (only studio and create pass one): nothing can attach to it.
 
 // Playwright is loaded lazily so `lint` and `--selftest` run without it installed.
 let chromium = null;
@@ -127,8 +148,14 @@ function playwrightRoots(cwd, configDir) {
   return roots;
 }
 async function loadPlaywright() {
+  // --playwright <dir>: a folder whose node_modules holds playwright (or that node_modules itself).
+  const given = flag('playwright');
+  const extra = typeof given === 'string' ? [resolve(given), resolve(given, '..')] : [];
+  for (const r of extra) {
+    try { return { mod: await import(pathToFileURL(createRequire(join(r, 'noop.js')).resolve('playwright')).href) }; } catch { /* next */ }
+  }
   try { return { mod: await import('playwright') }; } catch { /* look in the project */ }
-  const roots = playwrightRoots(process.cwd(), CONFIG_PATH ? dirname(CONFIG_PATH) : null);
+  const roots = [...extra, ...playwrightRoots(process.cwd(), CONFIG_PATH ? dirname(CONFIG_PATH) : null)];
   for (const r of roots) {
     try {
       const file = createRequire(join(r, 'noop.js')).resolve('playwright');
@@ -178,7 +205,7 @@ const has = (name) => argv.includes('--' + name);
 // The flags that take a value. A positional filter that drops "--x" tokens but keeps their values
 // read `walk a.json --config cfg.json` as two scenarios, the second being the config file.
 export const VALUED_FLAGS = new Set(['after', 'batch', 'channel', 'config', 'connector', 'expect', 'form-factor', 'hold', 'layout', 'name',
-  'out', 'port', 'profile', 'screen', 'selectors', 'settle', 'settle-dv', 'since', 'solution-id', 'tables', 'timeout', 'toggle', 'trace-body',
+  'lock-wait', 'out', 'playwright', 'port', 'profile', 'screen', 'selectors', 'settle', 'settle-dv', 'since', 'solution-id', 'tables', 'timeout', 'toggle', 'trace-body',
   'unreviewed', 'wait-for']);
 export function positionals(args, valued = VALUED_FLAGS) {
   const out = [];
@@ -287,10 +314,23 @@ function resolveChannel() {
   if (d.remember) rememberChannel(CHANNEL);
 }
 const TIMEOUT = Number(flag('timeout', 120000));
-const OUT = resolve(String(flag('out', join(REPO, 'scratchpad', 'browser'))));
+// Captures default OUTSIDE the repo: a measured run wrote scratchpad/browser/*.png under the repo root,
+// and deleting them afterwards was then refused as a destructive action.
+export function defaultOut({ out, workDir, repo, tmp }) {
+  if (typeof out === 'string' && out) return resolve(out);
+  if (workDir) return resolve(repo, workDir, 'browser');
+  return join(tmp, 'canvas-browser');
+}
+const OUT = defaultOut({ out: flag('out'), workDir: APP.workDir, repo: REPO, tmp: tmpdir() });
 const DEBUG_PORT = Number(flag('port', 9222));
 
-const PLAYER_URL = APP.playerUrl || tpl('portal.playerUrl', APP);
+// The full player shows a host bar with the tenant logo and the signed-in person's name and photo; a
+// capture of it leaks both. hidenavbar=true hides it; --show-navbar keeps it. Pure.
+export function playerUrlFor(url, showNav = false) {
+  if (showNav || !url || /[?&]hidenavbar=/i.test(url)) return url;
+  return url + (url.includes('?') ? '&' : '?') + 'hidenavbar=true';
+}
+const PLAYER_URL = playerUrlFor(APP.playerUrl || tpl('portal.playerUrl', APP), has('show-navbar'));
 const STUDIO_URL = tpl('portal.studioUrl', APP);
 
 function needApp() {
@@ -311,7 +351,7 @@ function needApp() {
 const COPY_OK = new Set(['walk', 'play', 'check']);
 export function profileCopyFilter(src) {
   const name = src.replace(/\\/g, '/').split('/').pop();
-  return !/^(Singleton(Lock|Socket|Cookie)|lockfile|LOCK|Cache|Code Cache|GPUCache|GrShaderCache|ShaderCache|DawnCache|DawnGraphiteCache|CacheStorage|ScriptCache|Service Worker|Crashpad|BrowserMetrics.*|.*\.tmp)$/i.test(name);
+  return !/^(Singleton(Lock|Socket|Cookie)|lockfile|canvas-browser\.lock|LOCK|Cache|Code Cache|GPUCache|GrShaderCache|ShaderCache|DawnCache|DawnGraphiteCache|CacheStorage|ScriptCache|Service Worker|Crashpad|BrowserMetrics.*|.*\.tmp)$/i.test(name);
 }
 const SNAPSHOT = () => PROFILE.replace(/[\\/]+$/, '') + '-snapshot';
 let USED_PROFILE = null;
@@ -334,9 +374,59 @@ function copyProfile() {
   return dest;
 }
 
+// One browser per profile. Measured twice: a second launch on a profile another agent's browser held
+// produced Edge's "can't read and write to its data directory" dialog, and once "Opening in existing
+// browser session" sent a walk's navigation into the held Studio tab, which lost an unsaved push. A
+// check for a running browser just before launch missed two agents launching minutes apart, so the
+// lock is held for the life of the browser. Pure: what to do with the lock found (null when none).
+export const PROFILE_LOCK = 'canvas-browser.lock';
+export function lockVerdict(lock, { selfPid, alive }) {
+  if (!lock || !lock.pid) return 'free';
+  if (Number(lock.pid) === selfPid) return 'mine';
+  return alive(Number(lock.pid)) ? 'held' : 'stale';
+}
+export function pidAlive(pid) {
+  if (!pid) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+function readLock(profileDir) {
+  try { return JSON.parse(readFileSync(join(profileDir, PROFILE_LOCK), 'utf8')); } catch { /* none */ }
+  // A `studio` holder started before the lock existed still writes its pid beside the profile.
+  if (profileDir === PROFILE) {
+    try { const pid = Number(readFileSync(HOLDER_PID(), 'utf8').trim()); if (pid) return { pid, cmd: 'studio', from: HOLDER_PID() }; } catch { /* none */ }
+  }
+  return null;
+}
+export function describeHolder(lock) {
+  return 'process ' + lock.pid + (lock.cmd ? ' (`' + lock.cmd + '`' : ' (') + (lock.appName ? ' for ' + lock.appName : '') + (lock.started ? ', since ' + lock.started : '') + ')';
+}
+function takeLock(profileDir) {
+  const f = join(profileDir, PROFILE_LOCK);
+  writeFileSync(f, JSON.stringify({ pid: process.pid, cmd, appName: APP.appName || null, appId: APP.appId || null, started: new Date().toISOString() }));
+  const release = () => { try { if (JSON.parse(readFileSync(f, 'utf8')).pid === process.pid) rmSync(f, { force: true }); } catch { /* gone */ } };
+  process.on('exit', release);
+  return release;
+}
+
 async function launch(opts, profileDir = PROFILE) {
   resolveChannel();
   mkdirSync(profileDir, { recursive: true });
+  const lock = readLock(profileDir);
+  const lv = lockVerdict(lock, { selfPid: process.pid, alive: pidAlive });
+  if (lv === 'held') {
+    if (profileDir === PROFILE && COPY_OK.has(cmd) && !has('no-profile-copy')) {
+      log('  profile held by ' + describeHolder(lock) + ': walking on a temporary copy of it (never the live profile)');
+      return launch(opts, copyProfile());
+    }
+    log('PROFILE IN USE: ' + profileDir);
+    log('  Held by ' + describeHolder(lock) + '. One browser per profile: a second launch would open the data-directory');
+    log('  dialog or drive the tabs of the other browser. Run browser work on a profile one at a time');
+    log('  (or give each build its own --profile and --port), or end that work with `close-studio` first.');
+    log('  Do not infer the result of a check that could not run: report it as unverified.');
+    process.exit(5);
+  }
+  if (lv === 'stale') log('  reclaiming a stale profile lock (process ' + lock.pid + ' has ended)');
+  const releaseLock = takeLock(profileDir);
   mkdirSync(OUT, { recursive: true });
   // No session restore and no crash-restore bubble: each run starts from one tab, not the last run's.
   const args = ['--disable-blink-features=AutomationControlled', '--no-first-run', '--hide-crash-restore-bubble', '--disable-session-crashed-bubble'];
@@ -370,12 +460,16 @@ async function launch(opts, profileDir = PROFILE) {
       log('  Neither: run `npx playwright install chromium` (ask the user first), then --channel chromium.');
       process.exit(8);
     }
-    if (/already in use|ProcessSingleton|existing browser session/i.test(e.message) && profileDir === PROFILE && COPY_OK.has(cmd) && !has('no-profile-copy')) {
+    // "Opening in existing browser session" means the launch was HANDED to a running browser on this
+    // profile: a hard stop, never a fallback (measured: the walk then drove the held Studio's tab).
+    if (/already in use|ProcessSingleton/i.test(e.message) && !/existing browser session/i.test(e.message) && profileDir === PROFILE && COPY_OK.has(cmd) && !has('no-profile-copy')) {
+      releaseLock();
       log('  profile in use (another walk or a held Studio): walking on a temporary copy of it');
       return launch(opts, copyProfile());
     }
+    releaseLock();
     if (/already in use|ProcessSingleton|existing browser session/i.test(e.message)) {
-      log('PROFILE IN USE: ' + profileDir);
+      log('PROFILE IN USE: ' + profileDir + (/existing browser session/i.test(e.message) ? '  ("Opening in existing browser session": stopped, not retried)' : ''));
       log('  Another Chrome holds this profile - usually a `studio` process still running.');
       log('  Run `close-studio` (it quits the held browser), or stop that process, then retry.');
       log('  If nothing holds it, pass --profile <new dir> and run `login` again.');
@@ -385,6 +479,7 @@ async function launch(opts, profileDir = PROFILE) {
     throw e;
   }
   ctx.setDefaultTimeout(TIMEOUT);
+  ctx.on('close', releaseLock);
   USED_PROFILE = profileDir;
   return ctx;
 }
@@ -610,6 +705,38 @@ function reportConsole(errors, name) {
   }
   if (env.length) log('  note: ' + env.length + ' network/TLS error(s) - environment, not the app; not counted');
   return real;
+}
+
+// The player draws runtime errors ("Invalid operation: division by zero.") and Notify(..., Error) in a
+// notification bar OUTSIDE the app frame: neither the app's aria nor the console shows them, and a walk
+// once reported "console clean" under a red banner. Pure: the banner texts that are errors.
+const ERROR_BANNER = /invalid operation|division by zero|an error occurred|error when trying|is not valid|unexpected error|network error|server response|couldn'?t|could not|failed|error:/i;
+export function errorBanners(texts) {
+  const out = [];
+  for (const t of texts || []) {
+    const x = String(t || '').replace(/\s+/g, ' ').trim();
+    if (x && x.length <= 400 && ERROR_BANNER.test(x) && !out.includes(x)) out.push(x);
+  }
+  return out;
+}
+async function bannerTexts(page, appFrame) {
+  const texts = [];
+  for (const f of page.frames()) {
+    if (f === appFrame) continue;
+    try {
+      texts.push(...await f.evaluate(() => [...document.querySelectorAll('[role="alert"], [role="status"], [aria-live="assertive"], [class*="notification" i], [class*="messagebar" i]')]
+        .filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+        .map((e) => e.innerText || '').filter(Boolean)));
+    } catch { /* detached or cross-origin */ }
+  }
+  return texts;
+}
+// Polls every 1.5 s for the life of a walk: a banner can show for a few seconds and go.
+function watchBanners(page, frameRef) {
+  const seen = new Set(); let busy = false;
+  const tick = async () => { if (busy) return; busy = true; try { for (const b of errorBanners(await bannerTexts(page, frameRef.f))) seen.add(b); } catch { /* closing */ } busy = false; };
+  const timer = setInterval(tick, 1500);
+  return { seen, tick, stop: () => clearInterval(timer) };
 }
 
 // --trace: record which tables each $batch read touched and how many rows came back. Monitor
@@ -924,6 +1051,8 @@ async function typeTarget(frame, into, nth, exactOnly) {
 //   {"fillCell": 3, "value": "7.5"}         fill the nth text input in the frame, then Tab
 //   {"expect": "Saved"}                     FAIL unless that text is visibly on screen
 //   {"absent": "Delete"}                    FAIL if that text IS visibly on screen (gates)
+//   {"absentButton": "Approve"}             FAIL if a visible BUTTON has exactly that accessible name (text alone
+//                                           also matches a history line that mentions the action)
 //   {"scroll": "bottom" | 400}              does the screen scroll at all; when the document does not
 //                                           move, scrolls the largest inner element that does (a screen
 //                                           taller than App.Height scrolls inside the app) and names it
@@ -1140,6 +1269,12 @@ async function runSteps(page, frameRef, steps, results) {
         results.passed.push(step.expect);
       }
 
+      if (step.absentButton) {
+        const n = await visibleButtons(frame, step.absentButton);
+        if (n > 0) throw new Error(n + ' visible button(s) named exactly "' + step.absentButton + '" - it must NOT be offered');
+        log(tag + 'absentButton "' + step.absentButton + '"  CONFIRMED (no visible button with that exact name)');
+        results.passed.push('absentButton:' + step.absentButton);
+      }
       if (step.absent) {
         const v = await onScreen(frame, step.absent);
         if (v.ok) throw new Error('text that must NOT be visible is on screen: "' + step.absent + '"');
@@ -1218,7 +1353,13 @@ async function runSteps(page, frameRef, steps, results) {
 }
 
 // --- scenario lint (no browser) ---------------------------------------------------------------
-const VERBS = new Set(['wait', 'viewport', 'radio', 'pick', 'selected', 'from', 'click', 'nth', 'exact', 'type', 'into', 'blur', 'stable', 'within', 'every', 'reads', 'select', 'fillCell', 'value', 'expect', 'absent',
+async function visibleButtons(frame, name) {
+  const loc = frame.getByRole('button', { name, exact: true });
+  let n = 0;
+  for (let i = 0; i < Math.min(await loc.count(), 20); i++) if (await loc.nth(i).isVisible().catch(() => false)) n++;
+  return n;
+}
+const VERBS = new Set(['wait', 'viewport', 'radio', 'pick', 'selected', 'from', 'click', 'nth', 'exact', 'type', 'into', 'blur', 'stable', 'within', 'every', 'reads', 'select', 'fillCell', 'value', 'expect', 'absent', 'absentButton',
   'scroll', 'scrollto', 'clipcheck', 'deadclick', 'overlapcheck', 'measurefont', 'capture', 'mustBeClean', 'settle', 'note']);
 export function lintScenario(sc) {
   const errs = [];
@@ -1244,7 +1385,7 @@ export function lintScenario(sc) {
     if ('stable' in st && !(typeof st.stable === 'string' && /^[A-Za-z_][\w]*$/.test(st.stable))) errs.push(`step ${i + 1}: "stable" is the control's name (data-control-name), for example lblTotal`);
     if (!keys.some((k) => !['nth', 'exact', 'into', 'from', 'blur', 'value', 'within', 'every', 'reads', 'mustBeClean', 'settle', 'note'].includes(k))) errs.push(`step ${i + 1}: no action or assertion`);
   });
-  if (!(sc.steps || []).some((st) => st.expect || st.absent || st.selected || st.stable || st.deadclick || st.clipcheck || st.overlapcheck)) {
+  if (!(sc.steps || []).some((st) => st.expect || st.absent || st.absentButton || st.selected || st.stable || st.deadclick || st.clipcheck || st.overlapcheck)) {
     errs.push('scenario asserts nothing (no expect/absent/deadclick/clipcheck/overlapcheck) - it would pass vacuously');
   }
   // Every write is production data. A scenario that saves must say so ("writes": true) and say
@@ -1603,8 +1744,54 @@ function selftest() {
     ['pick: opens a combobox before a button and judges the value as selected does', /\['combobox', 'button'\][\s\S]{0,1600}selectedMatches\(now, step\.pick, step\.from\)/.test(runSteps.toString())],
   ];
   tabs.push(...X.filter(([, okc]) => !okc).map(([k]) => 'scroll/trace/save/pick: ' + k));
+  // 0.59: wrong-app guard, independent review, host bar, one browser per profile, error banners, close-studio,
+  // capture folder, insert-gallery selection, create --resume, absentButton.
+  const ID_A = '11111111-2222-3333-4444-555555555555', ID_B = '99999999-8888-7777-6666-555555555555';
+  const sUrl = (id) => 'https://make.powerapps.com/e/x/canvas/?action=edit&app-id=%2Fproviders%2FMicrosoft.PowerApps%2Fapps%2F' + id;
+  const appA = { appId: ID_A, appName: 'Orders Desk' };
+  const alive = (pid) => pid === 4242;
+  const Y = [
+    ['wrong app: another app id in the Studio URL is refused', !studioMatchesApp({ title: 'Orders Desk (Editing)', url: sUrl(ID_B) }, appA).ok],
+    ['wrong app: the same app id passes', studioMatchesApp({ title: 'Other (Editing)', url: sUrl(ID_A.toUpperCase()) }, appA).ok],
+    ['wrong app: with no id in the URL the title decides', !studioMatchesApp({ title: 'Vendor Portal (Editing) - Power Apps', url: 'https://make.powerapps.com/x' }, appA).ok
+      && studioMatchesApp({ title: 'orders desk (Editing)', url: '' }, appA).ok],
+    ['wrong app: a longer name that starts with ours is another app', !studioMatchesApp({ title: 'Orders Desk Admin (Editing)', url: '' }, appA).ok],
+    ['wrong app: nothing readable is allowed with a note', (() => { const v = studioMatchesApp({ title: 'Power Apps', url: '' }, appA); return v.ok && v.unknown; })()],
+    ['wrong app: its own exit code', WRONG_APP_EXIT === 14 && /refuseWrongApp\(studio, browser, 'publish \(after the reload\)'\)/.test(cmdPublish.toString())
+      && /refuseWrongApp/.test(cmdSave.toString()) && /refuseWrongApp/.test(cmdDirty.toString()) && /refuseWrongApp/.test(cmdCloseStudio.toString())],
+    ['publish gate counts this app only', publishesForApp([{ appId: ID_B }, { appId: ID_B }, { appId: ID_A }, {}], ID_A).length === 2],
+    ['review: a findings file with no reviewer does not count', !findingsReviewed({ findings: [] }).ok && !findingsReviewed([{ id: 1 }]).ok && !findingsReviewed(null).ok],
+    ['review: the builder reviewing itself does not count', !findingsReviewed({ reviewer: 'building agent, not independent' }).ok && !findingsReviewed({ reviewer: 'self' }).ok
+      && !findingsReviewed({ reviewer: 'agent-7', builder: 'agent-7' }).ok && !findingsReviewed({ reviewer: 'agent-7' }, 'AGENT-7').ok],
+    ['review: an independent reviewer counts', findingsReviewed({ reviewer: { name: 'reviewer-run-3' }, builder: 'agent-7', findings: [] }).ok],
+    ['host bar hidden by default', playerUrlFor('https://apps.powerapps.com/play/e/x/a/y') === 'https://apps.powerapps.com/play/e/x/a/y?hidenavbar=true'
+      && playerUrlFor('https://h/p?tenantId=t') === 'https://h/p?tenantId=t&hidenavbar=true' && playerUrlFor('https://h/p?hidenavbar=false') === 'https://h/p?hidenavbar=false'
+      && playerUrlFor('https://h/p', true) === 'https://h/p'],
+    ['profile lock: a live holder blocks, a dead one is reclaimed, ours is ours', lockVerdict({ pid: 4242 }, { selfPid: 1, alive }) === 'held'
+      && lockVerdict({ pid: 5151 }, { selfPid: 1, alive }) === 'stale' && lockVerdict({ pid: 1 }, { selfPid: 1, alive }) === 'mine' && lockVerdict(null, { selfPid: 1, alive }) === 'free'],
+    ['profile lock: never copied into a walk copy', !profileCopyFilter('C:/p/' + PROFILE_LOCK)],
+    ['profile lock: existing browser session is a hard stop, not a copy', /!\/existing browser session\/i\.test\(e\.message\) && profileDir === PROFILE/.test(launch.toString())],
+    ['profile lock: the holder is named', /process 4242 \(`studio` for Orders Desk/.test(describeHolder({ pid: 4242, cmd: 'studio', appName: 'Orders Desk' }))],
+    ['error banner: a runtime error outside the app frame is found', errorBanners(['Invalid operation: division by zero.', 'Saved', '']).length === 1],
+    ['error banner: success notices are not errors', errorBanners(['Your changes were saved', 'Request submitted']).length === 0],
+    ['error banner: fails the walk verdict', /banners\.length === 0 && confirmed/.test(walkOne.toString())],
+    ['close-studio: Back exactly, not Background image', isStudioBackLabel('Back') && isStudioBackLabel('Back (Alt+B)') && !isStudioBackLabel('Background image') && !isStudioBackLabel('Backgrounds')],
+    ['close-studio: Leave only in the Leave dialog', leaveDialogShown('Leave the app? Any unsaved changes ...') && !leaveDialogShown('Home  Leave  Settings')],
+    ['data pane: the empty state counts as open', DATA_PANE_EMPTY.test('There is no data in your app') && /DATA_PANE_EMPTY/.test(ensureDataPane.toString())],
+    ['captures: never into the repo by default', defaultOut({ out: null, workDir: null, repo: '/r', tmp: '/t' }) === join('/t', 'canvas-browser')
+      && defaultOut({ out: null, workDir: '.work', repo: resolve('/r'), tmp: '/t' }) === resolve('/r', '.work', 'browser') && defaultOut({ out: '/o', repo: '/r', tmp: '/t' }) === resolve('/o')],
+    ['insert-gallery: the selected screen is read back', screenSelected('true', [], 'scrA') && screenSelected(null, ['scrA'], 'scrA') && !screenSelected('false', ['scrB'], 'scrA')],
+    ['insert-gallery: polls instead of a fixed 3 s wait', /Date\.now\(\) - t0 < 30000/.test(cmdInsertGallery.toString()) && !/waitForTimeout\(3000\)/.test(cmdInsertGallery.toString())],
+    ['create: its own edit lock is waited out, others stop', lockWaitAction({ readOnly: true, ownLock: true, waitedMs: 0, lockWaitMs: 600000 }) === 'reload'
+      && lockWaitAction({ readOnly: true, ownLock: false, waitedMs: 0, lockWaitMs: 600000 }) === 'stop' && lockWaitAction({ readOnly: true, ownLock: true, waitedMs: 700000, lockWaitMs: 600000 }) === 'stop'
+      && lockWaitAction({ readOnly: false }) === 'continue' && OWN_LOCK.test('You already have editing control elsewhere')],
+    ['create --resume attaches instead of creating', /if \(resume\) \{\s*held = await attach\(\)/.test(cmdCreate.toString())],
+    ['absentButton is a known assertion', lintScenario({ name: 'g', steps: [{ absentButton: 'Approve' }] }).length === 0],
+    ['--playwright takes a value', VALUED_FLAGS.has('playwright') && VALUED_FLAGS.has('lock-wait')],
+  ];
+  tabs.push(...Y.filter(([, okc]) => !okc).map(([k]) => '0.59: ' + k));
   const ok = g.length === 0 && missing.length === 0 && sel.length === 0 && judged.length === 0 && tabs.length === 0;
-  log(ok ? `selftest ok: bad scenarios -> ${b.length} findings, good scenarios -> 0, ${J.length} Dataverse confirmation cases judged, ${T.length} tab kinds classified, 8 connection cases, 23 publish-guard, review-gate, fix-batch, data-source, profile-copy, terms-dialog and auto-tidy cases, ${S.length} save-stamp, second-tab, clipcheck, channel and Playwright-lookup cases, ${M.length} target-matching and settle cases, ${X.length} scroll, trace-body, save-decision and pick cases, selector table: ${Object.keys(SEL).length} entries valid and in step with the defaults`
+  log(ok ? `selftest ok: bad scenarios -> ${b.length} findings, good scenarios -> 0, ${J.length} Dataverse confirmation cases judged, ${T.length} tab kinds classified, 8 connection cases, 23 publish-guard, review-gate, fix-batch, data-source, profile-copy, terms-dialog and auto-tidy cases, ${S.length} save-stamp, second-tab, clipcheck, channel and Playwright-lookup cases, ${M.length} target-matching and settle cases, ${X.length} scroll, trace-body, save-decision and pick cases, ${Y.length} wrong-app, review, host-bar, profile-lock, banner, close-studio, capture, insert-gallery and resume cases, selector table: ${Object.keys(SEL).length} entries valid and in step with the defaults`
          : `selftest FAILED: good -> [${g.join('; ')}], missing on bad -> [${missing.join(', ')}], confirmation -> [${judged.join('; ')}], selector table -> [${sel.join('; ')}], tabs -> [${tabs.join('; ')}]`);
   process.exit(ok ? 0 : 1);
 }
@@ -1688,10 +1875,12 @@ async function cmdPlay() {
   const name = String(flag('screen', 'player-home'));
   await capture(page, name, frame);
   reportConsole(errors, name);
+  const banners = errorBanners(await bannerTexts(page, frame));
+  banners.forEach((b) => log('  !! ERROR BANNER in the player: ' + b.slice(0, 200)));
   writeTrace(trace, name);
   if (has('keep-open')) { log('--keep-open: Ctrl+C when done.'); await page.waitForTimeout(3600000); }
   await ctx.close();
-  process.exitCode = frame ? 0 : 3;
+  process.exitCode = frame ? (banners.length ? 4 : 0) : 3;
 }
 
 // walk <a.json> [b.json ...] | walk <folder>: every scenario in one call. A measured build made 81
@@ -1776,7 +1965,11 @@ async function walkOne(file) {
   const steps = scenario.build ? [{ expect: scenario.build }, ...(wait ? [{ lateConsent: wait }] : []), ...scenario.steps] : scenario.steps;
   const runStart = Date.now();
   if (scenario.writes === true) logWrite(scenario.name);
+  const watch = watchBanners(page, frameRef);
+  await watch.tick();
   await runSteps(page, frameRef, steps, results);
+  await watch.tick(); watch.stop();
+  const banners = [...watch.seen];
   if (results.consentNeeded) { await ctx.close(); process.exitCode = 12; return 'FAIL'; }
   const sign = throttleSign([...await pageTexts(page), ...errors]);
   if (sign) {
@@ -1793,7 +1986,11 @@ async function walkOne(file) {
     confirmation = await confirmInDataverse(scenario.confirm, runStart, scenario.writes === true);
     confirmed = logConfirmation(confirmation);
   } else log('  note: no "confirm" checks - nothing was verified in Dataverse (a read-only walk).');
-  const verdict = results.failed.length === 0 && real.length === 0 && confirmed ? 'PASS' : 'FAIL';
+  if (banners.length) {
+    log('\n  !! ' + banners.length + ' ERROR BANNER(S) in the player\'s notification bar (outside the app frame and the console):');
+    banners.slice(0, 10).forEach((b) => log('   - ' + b.slice(0, 200)));
+  }
+  const verdict = results.failed.length === 0 && real.length === 0 && banners.length === 0 && confirmed ? 'PASS' : 'FAIL';
   log('\n=== ' + scenario.name + ' ===');
   log('  assertions passed: ' + results.passed.length + '   steps failed: ' + results.failed.length);
   results.failed.forEach((f) => log('   !! step ' + f.step + ' ' + f.detail + ' -> ' + f.error));
@@ -1802,7 +1999,7 @@ async function walkOne(file) {
   if (!scenario.build) log('  note: no "build" stamp asserted - confirm which package the player ran.');
   if (scenario.writes === true) log('  RESTORE NOW: ' + scenario.restore + '  - then confirm the table is back at its baseline.');
   writeFileSync(join(OUT, scenario.name + '.result.json'),
-    JSON.stringify({ scenario: scenario.name, at: new Date().toISOString(), runStart: new Date(runStart).toISOString(), verdict, ...results, appErrors: real, dataverse: confirmation }, null, 2), 'utf8');
+    JSON.stringify({ scenario: scenario.name, at: new Date().toISOString(), runStart: new Date(runStart).toISOString(), verdict, ...results, appErrors: real, errorBanners: banners, dataverse: confirmation }, null, 2), 'utf8');
   await ctx.close();
   refreshSnapshot();
   process.exitCode = verdict === 'PASS' ? 0 : 4;
@@ -2178,6 +2375,7 @@ async function saveEnabled(page) {
 async function cmdDirty() {
   const { browser, ctx } = await attach();
   const { page: studio } = await editingTab(ctx);
+  if (await refuseWrongApp(studio, browser, 'dirty')) return;
   if (rx('studio.titleReadOnly').test(await studio.title())) { log('  READ-ONLY - nothing can be saved from here.'); await browser.close(); process.exitCode = 3; return; }
   const toggle = typeof flag('toggle', '') === 'string' ? String(flag('toggle', '')).replace(/^=/, '') : '';
   let f = null;
@@ -2277,6 +2475,7 @@ async function cmdSave() {
   const { browser, ctx } = await attach();
   const { page: studio, scan } = await editingTab(ctx);
   await studio.bringToFront();
+  if (await refuseWrongApp(studio, browser, 'save')) return;
   if (rx('studio.titleReadOnly').test(await studio.title())) { log('  READ-ONLY - a save cannot persist.'); await browser.close(); process.exitCode = 3; return; }
   if (scan && scan.disconnected) { log('  !! Studio shows "There\'s been a disconnect". Not saving.'); log(DISCONNECT_NOTE); await capture(studio, 'save-disconnected'); await browser.close(); process.exitCode = 3; return; }
   const hit = await editorControl(studio, css('studio.saveButton'));
@@ -2412,6 +2611,68 @@ export function missingSources(want, text) {
   return want.filter((w) => !seen(w.display) && !seen(w.logical));
 }
 function publishLog() { try { return JSON.parse(readFileSync(PUBLISH_LOG(), 'utf8')); } catch { return []; } }
+// The publish gates count THIS app's publishes only. Measured: a publish that landed on another app's
+// held Studio was logged as "publish 2 of this build". Entries without an app id predate the key. Pure.
+export function publishesForApp(plog, appId) {
+  return (plog || []).filter((e) => e && (!e.appId || !appId || String(e.appId).toLowerCase() === String(appId).toLowerCase()));
+}
+// The independent review gate: a findings file counts only when an independent reviewer wrote it.
+// Measured: a builder wrote its own findings.json (honestly labelled "building agent, not independent")
+// and published three more times through a gate that checked only that the file existed. Pure.
+const SELF_REVIEWER = /^(self|me|builder|the builder|lead|the lead|build(ing)?[ -]agent|canvas[ -]agent|author)$|building agent|not independent|self[- ]review/i;
+export function findingsReviewed(doc, builder = '') {
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return { ok: false, why: 'it carries no "reviewer" (write {"reviewer": "...", "builder": "...", "findings": [...]})' };
+  const who = (v) => (v && typeof v === 'object' ? (v.name || v.id || v.runId || '') : v || '').toString().trim();
+  const reviewer = who(doc.reviewer || doc.reviewedBy);
+  if (!reviewer) return { ok: false, why: 'it names no "reviewer"' };
+  if (SELF_REVIEWER.test(reviewer)) return { ok: false, why: 'its reviewer "' + reviewer + '" is the builder (self-review)' };
+  for (const b of [who(doc.builder), String(builder || '').trim()]) {
+    if (b && b.toLowerCase() === reviewer.toLowerCase()) return { ok: false, why: 'its reviewer "' + reviewer + '" is also the builder' };
+  }
+  return { ok: true, why: 'reviewed by ' + reviewer };
+}
+function reviewFilesPresent() {
+  return REVIEW_FILES.filter((f) => {
+    if (!existsSync(join(REPO, f))) return false;
+    if (!/findings\.json$/.test(f)) return true;
+    let doc = null; try { doc = JSON.parse(readFileSync(join(REPO, f), 'utf8').replace(/^﻿/, '')); } catch { /* unreadable */ }
+    const r = findingsReviewed(doc, APP.builder || process.env.CANVAS_BUILDER || '');
+    if (!r.ok) log('  note: ' + f + ' does not count as an independent review: ' + r.why + '. The builder never writes it.');
+    return r.ok;
+  });
+}
+// Is the held Studio the config's app? The app id in the Studio URL decides when present; otherwise the
+// window title ("<app name> (Editing) ..."). Measured: `publish --reload-first` attached to the shared
+// profile's Studio, which another agent had opened on ANOTHER app, and published that app. Pure.
+export function titleAppName(title) {
+  const m = String(title || '').match(/^(.*?)\s*\((?:Editing|Read[- ]?only|View only)[^)]*\)/i);
+  return m ? m[1].trim() : null;
+}
+export function studioMatchesApp({ title = '', url = '' } = {}, app = {}) {
+  const m = String(url || '').match(new RegExp(SEL['portal.appIdInUrl'].pattern, SEL['portal.appIdInUrl'].flags || ''));
+  if (m && app.appId) {
+    return m[1].toLowerCase() === String(app.appId).toLowerCase()
+      ? { ok: true, why: 'app id matches' } : { ok: false, why: 'the held Studio is app ' + m[1] + ', the config names ' + app.appId };
+  }
+  const name = titleAppName(title);
+  if (name && app.appName) {
+    return name.toLowerCase() === String(app.appName).trim().toLowerCase()
+      ? { ok: true, why: 'title matches' } : { ok: false, why: 'the held Studio is "' + name + '", the config names "' + app.appName + '"' };
+  }
+  return { ok: true, unknown: true, why: 'neither the app id nor the app name could be read' };
+}
+export const WRONG_APP_EXIT = 14;
+async function refuseWrongApp(page, browser, what) {
+  let title = ''; try { title = await page.title(); } catch { /* gone */ }
+  const v = studioMatchesApp({ title, url: page.url() }, APP);
+  if (v.ok) { if (v.unknown) log('  note: could not confirm the held Studio is ' + (APP.appName || APP.appId) + ' (' + v.why + ')'); return false; }
+  log('  !! WRONG APP: ' + v.why + '. Not running ' + what + '.');
+  log('     Another build holds this browser profile. One canvas build at a time per profile (or its own --profile');
+  log('     and --port); never save, publish or close another build\'s Studio.');
+  if (browser) await browser.close().catch(() => {});
+  process.exitCode = WRONG_APP_EXIT;
+  return true;
+}
 
 async function cmdPublish() {
   let push = null;
@@ -2419,7 +2680,8 @@ async function cmdPublish() {
   const disk = srcHash();
   const { hash, from } = publishHash(push, disk);
   if (from === 'push' && disk && disk !== hash) log('  note: the source changed since the last clean push (' + push.at + '); this publish ships what was PUSHED, not the source on disk.');
-  const plog = publishLog();
+  const allLog = publishLog();
+  const plog = publishesForApp(allLog, APP.appId);
   const last = plog[plog.length - 1];
   if (publishRefused(hash, last, has('again'))) {
     log('  REFUSED: ' + (from === 'push' ? 'no clean push since' : 'the canvas source has not changed since') + ' the last publish (' + last.at + '). Publishing again re-tests nothing.');
@@ -2428,12 +2690,14 @@ async function cmdPublish() {
     process.exitCode = 7; return;
   }
   const override = typeof flag('unreviewed', '') === 'string' ? flag('unreviewed', '') : '';
-  const gap = reviewMissing(plog.length, REVIEW_FILES.filter((f) => existsSync(join(REPO, f))), override);
+  const present = reviewFilesPresent();
+  const gap = reviewMissing(plog.length, present, override);
   if (gap.length) {
     log('  REFUSED: this would be publish ' + (plog.length + 1) + ', and ' + gap.join(' and ') + (gap.length > 1 ? ' are' : ' is') + ' not written yet.');
     log('  Start the screenshot critique and the independent reviewer straight after the FIRST publish (orchestration.md section 7),');
     log('  walk while they run, then fix everything they and the walks found in ONE batch and publish once.');
-    log('  --unreviewed "<reason>" publishes anyway; the reason is recorded in the publish log.');
+    log('  findings.json must be written by an independent reviewer (its "reviewer" is not the builder); a self-review');
+    log('  does not count. --unreviewed "<reason>" publishes anyway; the reason is recorded in the publish log.');
     process.exitCode = 8; return;
   }
   const batch = typeof flag('batch', '') === 'string' ? flag('batch', '') : '';
@@ -2446,10 +2710,11 @@ async function cmdPublish() {
     log('  --unreviewed "<reason>" publishes anyway; either reason is recorded in the publish log.');
     process.exitCode = 10; return;
   }
-  const isFixBatch = plog.length >= 1 && REVIEW_FILES.every((f) => existsSync(join(REPO, f))) && !plog.some((e) => e && e.fixBatch);
+  const isFixBatch = plog.length >= 1 && REVIEW_FILES.every((f) => present.includes(f)) && !plog.some((e) => e && e.fixBatch);
   const { browser, ctx } = await attach();
   const { page: studio, scan } = await editingTab(ctx);
   await studio.bringToFront();
+  if (await refuseWrongApp(studio, browser, 'publish')) return;
   if (scan && scan.disconnected && !has('reload-first')) { log('  !! Studio shows "There\'s been a disconnect". Not publishing.'); log(DISCONNECT_NOTE); await browser.close(); process.exitCode = 3; return; }
   if (has('reload-first')) {
     // Publish was measured inert (dialog opened, confirm clicked, nothing published) in a tab
@@ -2462,6 +2727,7 @@ async function cmdPublish() {
     for (let i = 0; i < 36; i++) { await studio.waitForTimeout(5000); title = await studio.title().catch(() => ''); if (rx('studio.titleEditing').test(title) || rx('studio.titleReadOnly').test(title)) break; }
     log('  window title: ' + (title || '(none)'));
     if (!rx('studio.titleEditing').test(title)) { log('  !! not back in edit mode - not publishing.'); await browser.close(); process.exitCode = 3; return; }
+    if (await refuseWrongApp(studio, browser, 'publish (after the reload)')) return;
   }
   // Locate by the aria-label ATTRIBUTE: getByRole did not match <button aria-label="Publish (Ctrl+Shift+P)">.
   const hit = await editorControl(studio, css('studio.publishButton'));
@@ -2519,11 +2785,44 @@ async function cmdPublish() {
   log('  Publish ships what was SAVED when it started; the player can lag the publish by ten minutes.');
   try {
     mkdirSync(dirname(PUBLISH_LOG()), { recursive: true });
-    plog.push({ at: new Date().toISOString(), hash, from, ...(override ? { unreviewed: override } : {}), ...(batch ? { batch } : {}), ...(isFixBatch && !override && !batch ? { fixBatch: true } : {}) });
-    writeFileSync(PUBLISH_LOG(), JSON.stringify(plog.slice(-50), null, 1));
+    const entry = { at: new Date().toISOString(), appId: APP.appId || null, hash, from, ...(override ? { unreviewed: override } : {}), ...(batch ? { batch } : {}), ...(isFixBatch && !override && !batch ? { fixBatch: true } : {}) };
+    plog.push(entry);
+    writeFileSync(PUBLISH_LOG(), JSON.stringify([...allLog, entry].slice(-100), null, 1));
     log('  publish ' + plog.length + ' of this build' + (plog.length > 4 ? ' - more than four publishes means fixes are being shipped one at a time; batch them.' : '.'));
   } catch { /* unwritable work folder */ }
   await browser.close();
+}
+
+// Studio's toolbar Back, matched exactly: the selector's prefix match ("Back...") also hit the
+// "Background image" property label first, and close-studio clicked it four times. Pure.
+export function isStudioBackLabel(label) { return /^\s*back\b(?![-\w])/i.test(String(label || '')) && !/^\s*background/i.test(String(label || '')); }
+// Leave is clicked only inside Studio's "Leave the app?" dialog: a bare "Leave" text match also hit an
+// app's own Leave navigation button on the canvas. Pure: is that dialog showing in this frame text.
+export function leaveDialogShown(text) { return /leave (the|this) app\?|leave this page\?|are you sure you want to leave/i.test(String(text || '')); }
+async function studioBack(ed) {
+  const all = ed.locator(css('studio.backButton'));
+  const n = Math.min(await all.count().catch(() => 0), 12);
+  for (let i = 0; i < n; i++) {
+    const b = all.nth(i);
+    if (isStudioBackLabel(await b.getAttribute('aria-label').catch(() => ''))) return b;
+  }
+  return null;
+}
+async function studioLeave(ed) {
+  const inDialog = ed.locator('[role="dialog"] button, [role="alertdialog"] button').filter({ hasText: /^\s*Leave\s*$/ });
+  if (await inDialog.count().catch(() => 0) > 0) return inDialog.first();
+  const t = await ed.locator('body').innerText({ timeout: 3000 }).catch(() => '');
+  if (!leaveDialogShown(t)) return null;
+  const any = ed.locator(css('studio.leaveButton'));
+  return await any.count().catch(() => 0) > 0 ? any.last() : null;   // a dialog is appended after the canvas
+}
+// Back not found by role or label (measured once): click any element labelled exactly "Back" by its position.
+async function backByPosition(page, ed) {
+  const el = ed.locator('[aria-label="Back" i], [title="Back" i]').first();
+  const box = await el.boundingBox().catch(() => null);
+  if (!box) return false;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  return true;
 }
 
 // Leave the editor the way a person does: exit Preview, Back, accept Leave. Returns which of
@@ -2555,13 +2854,15 @@ async function leaveEditor(page, { discard = false } = {}) {
       if (!rx('studio.titleEditing').test(t0)) break;
       continue;
     }
-    const leave = ed.locator(css('studio.leaveButton')).first();
-    if (await leave.count() > 0) { seen.leave = true; await leave.click({ timeout: 10000, noWaitAfter: true }).catch(() => {}); log('  clicked Leave'); }
+    // A "Did you know?" tip or a teaching bubble sat over the Leave dialog (measured).
+    await dismissBubbles(ed).catch(() => 0);
+    const leave = await studioLeave(ed);
+    if (leave) { seen.leave = true; await leave.click({ timeout: 10000, noWaitAfter: true }).catch(() => {}); log('  clicked Leave (in the "Leave the app?" dialog)'); }
     else {
-      const back = ed.locator(css('studio.backButton')).first();
-      if (await back.count() === 0) break;
-      seen.back = true;
-      await back.click({ timeout: 12000, noWaitAfter: true }).catch(() => {}); log('  clicked Back');
+      const back = await studioBack(ed);
+      if (back) { seen.back = true; await back.click({ timeout: 12000, noWaitAfter: true }).catch(() => {}); log('  clicked Back'); }
+      else if (await backByPosition(page, ed)) { seen.back = true; log('  clicked Back by its position (not found by label)'); }
+      else break;
     }
     await page.waitForTimeout(9000);
     let t = ''; try { t = await page.title(); } catch { t = '(page gone)'; }
@@ -2601,6 +2902,7 @@ async function cmdCloseStudio() {
     try { const cdp = await browser.newBrowserCDPSession(); await cdp.send('Browser.close'); } catch { await browser.close().catch(() => {}); killHolder(); }
     return;
   }
+  for (const page of pages) if (await refuseWrongApp(page, browser, 'close-studio (it would leave or discard another build\'s editor)')) return;
   let stillEditing = false;
   for (const [k, page] of pages.entries()) {
     page.on('dialog', async (d) => { await d.accept().catch(() => {}); });
@@ -2685,13 +2987,30 @@ async function newAppRowId(name, sinceMs) {
 
 // After a "Save and refresh" Studio reloads and shows the welcome dialog AGAIN; while it is open the
 // command bar is aria-hidden, so role queries find nothing. Dismiss it on every pass.
-async function waitForEditing(page, label) {
+// The edit lock this browser itself still holds ("You already have editing control elsewhere"): measured,
+// create's own reopen met it and exited 4 with the app half set up. With lockWaitMs, wait it out,
+// reloading every 30 s, instead of failing. Pure: is this read-only state our own lock.
+export const OWN_LOCK = /already have editing control|editing (this app )?in another (tab|window|session)/i;
+export function lockWaitAction({ readOnly, ownLock, waitedMs, lockWaitMs }) {
+  if (!readOnly) return 'continue';
+  return ownLock && waitedMs < lockWaitMs ? 'reload' : 'stop';
+}
+async function waitForEditing(page, label, { lockWaitMs = 0 } = {}) {
   let title = '';
-  for (let i = 0; i < 36; i++) {
+  const t0 = Date.now();
+  for (let i = 0; i < 36 || Date.now() - t0 < lockWaitMs; i++) {
     await page.waitForTimeout(5000);
     for (const f of page.frames()) if (rx('studio.authoringFrameUrl').test(f.url())) await dismissBubbles(f).catch(() => 0);
     title = await page.title().catch(() => '');
-    if (rx('studio.titleReadOnly').test(title)) break;
+    const readOnly = rx('studio.titleReadOnly').test(title);
+    const act = lockWaitAction({ readOnly, ownLock: readOnly && OWN_LOCK.test((await framesText(page).catch(() => '')) || ''), waitedMs: Date.now() - t0, lockWaitMs });
+    if (act === 'stop') break;
+    if (act === 'reload') {
+      if (i % 6 === 0) log('  ' + label + ': Studio is read-only behind the edit lock this browser still holds; waiting (' + Math.round((Date.now() - t0) / 1000) + ' s of ' + Math.round(lockWaitMs / 1000) + ')');
+      await page.waitForTimeout(25000);
+      await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+      continue;
+    }
     if (await inEditor(page, 'studio.addData', { visible: true })) return true;
   }
   log(`  !! ${label}: Studio did not come back in edit mode (title "${title}")`);
@@ -2721,7 +3040,10 @@ async function cmdCreate() {
     log('  environmentId comes from scripts/canvas-app.json; the new appId is written back to it.');
     process.exitCode = 1; return;
   }
-  if (APP.appId && !has('force')) {
+  const resume = has('resume');
+  const lockWaitMs = Number(flag('lock-wait', 600000));
+  if (resume && !APP.appId) { log('  create --resume needs the appId a half-done create wrote to ' + (CONFIG_PATH || 'the config') + '.'); process.exitCode = 1; return; }
+  if (APP.appId && !has('force') && !resume) {
     log(`  refusing: ${CONFIG_PATH} already names app ${APP.appId}. A second app of the same name is the usual result`);
     log('  of re-running a create. Open the existing one with `studio`, or pass --force to create another.');
     process.exitCode = 1; return;
@@ -2735,8 +3057,26 @@ async function cmdCreate() {
     want.push({ display, logical: t });
   }
 
-  const ctx = await launch({ headless: false, debugPort: DEBUG_PORT });
-  const page = await freshPage(ctx);
+  // --resume: a create that stopped after the app existed (its reopen met its own edit lock) left layout,
+  // Coauthoring, modern controls and data sources unapplied. Attach to the held browser, skip the create,
+  // and run the remaining steps on the app named in the config.
+  let ctx, page, appId = null, held = null;
+  const closeCtx = () => (held ? held.browser.close() : ctx.close()).catch(() => {});
+  if (resume) {
+    held = await attach();
+    ctx = held.ctx;
+    ({ page } = await editingTab(ctx));
+    appId = APP.appId;
+    page.on('dialog', async (d) => { await d.accept().catch(() => {}); });
+    log('1. --resume: app ' + appId + ' already exists; skipping the create');
+    if (!studioMatchesApp({ title: await page.title().catch(() => ''), url: page.url() }, APP).ok || !rx('portal.appIdInUrl').test(page.url())) {
+      await leaveEditor(page).catch(() => {});
+      await page.goto(tpl('portal.studioUrl', { environmentId: APP.environmentId, appId }), { waitUntil: 'domcontentloaded' });
+    }
+    if (!(await waitForEditing(page, 'resuming the create', { lockWaitMs }))) { await capture(page, 'create-resume'); await closeCtx(); process.exitCode = 4; return; }
+  } else {
+  ctx = await launch({ headless: false, debugPort: DEBUG_PORT });
+  page = await freshPage(ctx);
   page.on('dialog', async (d) => { await d.accept().catch(() => {}); });
   const url = tpl('portal.newAppUrl', { environmentId: APP.environmentId, formFactor, name: encodeURIComponent(name), solutionId });
   log('1. Creating "' + name + '" (' + formFactor + ') in solution ' + solutionId);
@@ -2755,7 +3095,6 @@ async function cmdCreate() {
   // The id shows in Studio's URL in some sessions and not in others (measured both ways); the app's
   // canvasapps row, created by that first save, is the dependable source.
   const clickedAt = Date.now();
-  let appId = null;
   for (let i = 0; i < 40 && !appId; i++) {
     await page.waitForTimeout(1500);
     const m = page.url().match(rx('portal.appIdInUrl'));
@@ -2778,7 +3117,13 @@ async function cmdCreate() {
     log('   reopening the saved app by id (Studio kept the new-blank URL)');
     await leaveEditor(page).catch(() => {});   // Back first: a navigation away would strand the edit lock
     await page.goto(tpl('portal.studioUrl', { environmentId: APP.environmentId, appId }), { waitUntil: 'domcontentloaded' });
-    if (!(await waitForEditing(page, 'reopening the new app'))) { await capture(page, 'create-reopen'); await ctx.close(); process.exitCode = 4; return; }
+    if (!(await waitForEditing(page, 'reopening the new app', { lockWaitMs }))) {
+      await capture(page, 'create-reopen');
+      log('     The app exists (' + appId + ') but its settings and data sources are not applied. Once Studio opens in edit mode,');
+      log('     run `create --resume` (it attaches to the held browser and finishes the remaining steps).');
+      await ctx.close(); process.exitCode = 4; return;
+    }
+  }
   }
 
   // Settings: layout first (it rides on the save that a switch's "Save and refresh" forces).
@@ -2844,7 +3189,7 @@ async function cmdCreate() {
   const savedSources = async () => {
     await leaveEditor(page).catch(() => {});
     await page.goto(tpl('portal.studioUrl', { environmentId: APP.environmentId, appId }), { waitUntil: 'domcontentloaded' });
-    if (!(await waitForEditing(page, 'reopening to check the data sources'))) return null;
+    if (!(await waitForEditing(page, 'reopening to check the data sources', { lockWaitMs }))) return null;
     const pane = await inEditor(page, 'studio.dataPane', { wait: 30000, visible: true });
     if (!pane) return null;
     await pane.ctl.click().catch(() => {});
@@ -2897,9 +3242,10 @@ async function cmdCreate() {
   if (has('close')) {
     const { stillEditing } = await leaveEditor(page);
     log(stillEditing ? '  !! still in the editor - close it by hand' : '  left Studio through Back (edit lock released)');
-    await ctx.close().catch(() => {});
+    await closeCtx();
     return;
   }
+  if (held) { log('The held browser keeps Studio open (its own process holds it). Save/publish/close-studio reattach to it.'); await held.browser.close().catch(() => {}); return; }
   log('Holding Studio open (like `studio`). Save/publish/close-studio reattach to it.');
   ctx.on('close', () => { process.exit(process.exitCode || 0); });
   try { await page.waitForTimeout(Number(flag('hold', 3600000))); } catch { /* closed */ }
@@ -2990,6 +3336,7 @@ async function dataSourceMenu(page, display, wait) {
   } while (Date.now() < until);
   return null;
 }
+export const DATA_PANE_EMPTY = /There is no data in your app/i;
 // The rail's Data control toggles the pane, and Add data closes it (measured): open it only when no
 // entry is showing. Returns false when the pane could not be opened.
 async function ensureDataPane(page) {
@@ -2997,6 +3344,9 @@ async function ensureDataPane(page) {
     for (const f of page.frames()) {
       if (!rx('studio.authoringFrameUrl').test(f.url())) continue;
       try { if (await f.locator('button[aria-label^="' + tpl('studio.dataSourceMore', { display: '' }).trim() + '"]').count() > 0) return true; } catch { /* detached */ }
+      // An app with no data sources shows only the empty state, with no source's More button (measured:
+      // add-data on a new app failed "the Data pane could not be opened").
+      try { if (await f.getByText(DATA_PANE_EMPTY).first().isVisible().catch(() => false)) return true; } catch { /* detached */ }
     }
     return false;
   };
@@ -3018,6 +3368,7 @@ async function cmdRefreshSource() {
   const { browser, ctx } = await attach();
   const { page, scan } = await editingTab(ctx);
   await page.bringToFront();
+  if (await refuseWrongApp(page, browser, cmd)) return;
   if (rx('studio.titleReadOnly').test(await page.title())) { log('  READ-ONLY - nothing can be refreshed from here.'); await browser.close(); process.exitCode = 3; return; }
   if (scan && scan.disconnected) { log('  !! Studio shows "There\'s been a disconnect". Not touching the data sources.'); log(DISCONNECT_NOTE); await browser.close(); process.exitCode = 3; return; }
   for (const f of page.frames()) await dismissBubbles(f).catch(() => 0);
@@ -3115,6 +3466,7 @@ async function cmdAddData() {
   const { browser, ctx } = await attach();
   const { page, scan } = await editingTab(ctx);
   await page.bringToFront();
+  if (await refuseWrongApp(page, browser, cmd)) return;
   if (rx('studio.titleReadOnly').test(await page.title())) { log('  READ-ONLY - nothing can be added from here.'); await browser.close(); process.exitCode = 3; return; }
   if (scan && scan.disconnected) { log('  !! Studio shows "There\'s been a disconnect". Not adding anything.'); log(DISCONNECT_NOTE); await browser.close(); process.exitCode = 3; return; }
   for (const f of page.frames()) await dismissBubbles(f).catch(() => 0);
@@ -3184,6 +3536,7 @@ async function cmdRemoveData() {
   const { browser, ctx } = await attach();
   const { page, scan } = await editingTab(ctx);
   await page.bringToFront();
+  if (await refuseWrongApp(page, browser, cmd)) return;
   if (rx('studio.titleReadOnly').test(await page.title())) { log('  READ-ONLY - nothing can be removed from here.'); await browser.close(); process.exitCode = 3; return; }
   if (scan && scan.disconnected) { log('  !! Studio shows "There\'s been a disconnect". Not removing anything.'); log(DISCONNECT_NOTE); await browser.close(); process.exitCode = 3; return; }
   for (const f of page.frames()) await dismissBubbles(f).catch(() => 0);
@@ -3276,6 +3629,25 @@ async function itemMenu(page, fr, pane, name, which) {
   await mi.click(); return true;
 }
 
+// Is the screen the selected tree item? aria-selected on its item, or the only selected item's name. Pure.
+export function screenSelected(ariaSelected, selectedNames, screen) {
+  if (String(ariaSelected) === 'true') return true;
+  return Array.isArray(selectedNames) && selectedNames.length === 1 && selectedNames[0] === screen;
+}
+async function selectedTreeItems(pane) {
+  return pane.evaluate((t) => [...t.querySelectorAll('[role="treeitem"][aria-selected="true"]')].map((e) => e.getAttribute('aria-label'))).catch(() => []);
+}
+export const PLEASE_WAIT = /Please wait/i;
+async function waitPleaseWait(page, fr, ms = 60000) {
+  for (const t0 = Date.now(); Date.now() - t0 < ms;) {
+    const busy = await fr.getByText(PLEASE_WAIT).first().isVisible().catch(() => false);
+    if (!busy) return true;
+    await page.waitForTimeout(1000);
+  }
+  log('  note: Studio still shows "Please wait" after ' + Math.round(ms / 1000) + ' s');
+  return false;
+}
+
 async function cmdInsertGallery() {
   const screen = flag('screen', ''); const name = flag('name', '');
   if (!screen || !validControlName(name)) {
@@ -3287,6 +3659,7 @@ async function cmdInsertGallery() {
   const { browser, ctx } = await attach();
   const { page, scan } = await editingTab(ctx);
   await page.bringToFront();
+  if (await refuseWrongApp(page, browser, cmd)) return;
   if (rx('studio.titleReadOnly').test(await page.title())) { log('  READ-ONLY - nothing can be inserted from here.'); await browser.close(); process.exitCode = 3; return; }
   if (scan && scan.disconnected) { log('  !! Studio shows "There\'s been a disconnect". Not inserting.'); log(DISCONNECT_NOTE); await browser.close(); process.exitCode = 3; return; }
   for (const f of page.frames()) await dismissBubbles(f).catch(() => 0);
@@ -3301,7 +3674,17 @@ async function cmdInsertGallery() {
     await browser.close(); if (!before.includes(name)) process.exitCode = 4; return;
   }
   // Select the screen itself, so the gallery lands at its top level (not inside a selected container).
-  await treeItem(pane, screen, 1).click(); await page.waitForTimeout(800);
+  // Measured: Studio did not move to the screen and the gallery landed on the screen already selected,
+  // so the selection is read back (and the item clicked once more by its text) before inserting.
+  await waitPleaseWait(page, fr);
+  let selected = false;
+  for (let k = 0; k < 3 && !selected; k++) {
+    const it = treeItem(pane, screen, 1);
+    await (k === 1 ? it.getByText(screen, { exact: true }).first() : it).click().catch(() => {});
+    await page.waitForTimeout(800);
+    selected = screenSelected(await it.getAttribute('aria-selected').catch(() => null), await selectedTreeItems(pane), screen);
+  }
+  if (!selected) return fail('could not select ' + screen + ' in the Tree view (nothing inserted)', 'screen-not-selected');
   const vis = async () => { const out = []; const all = fr.locator(css('studio.insertSearch')); for (let i = 0; i < await all.count(); i++) if (await all.nth(i).isVisible().catch(() => false)) out.push(i); return out; };
   const had = await vis();
   await fr.locator(css('studio.insertButton')).first().click();
@@ -3313,10 +3696,17 @@ async function cmdInsertGallery() {
   for (let i = 0; i < 10 && !(await pick.count()); i++) await page.waitForTimeout(500);
   if (!(await pick.count())) return fail('no "Blank vertical gallery" in the Insert menu', 'no-gallery-item');
   await pick.click();
-  await page.waitForTimeout(3000);
+  // Not a fixed wait: after a previous insert's reopen Studio still showed "Please wait ...", a 3 s wait
+  // found nothing, and the gallery appeared later as an unsaved stray. Poll the tree for up to 30 s.
+  let fresh = [];
+  for (const t0 = Date.now(); Date.now() - t0 < 30000;) {
+    await page.waitForTimeout(1500);
+    await waitPleaseWait(page, fr);
+    const after = (await screenChildren(page, await treePane(page, fr), screen)) || [];
+    fresh = after.filter((n) => !before.includes(n));
+    if (fresh.length) break;
+  }
   await page.keyboard.press('Escape').catch(() => {});
-  const after = (await screenChildren(page, await treePane(page, fr), screen)) || [];
-  const fresh = after.filter((n) => !before.includes(n));
   if (fresh.length !== 1) return fail('expected one new control on ' + screen + ', found ' + (fresh.join(', ') || 'none'), 'not-inserted');
   log('  inserted ' + fresh[0] + ' on ' + screen);
   const p2 = await treePane(page, fr);
@@ -3365,6 +3755,7 @@ async function cmdDeleteControl() {
   const { browser, ctx } = await attach();
   const { page } = await editingTab(ctx);
   await page.bringToFront();
+  if (await refuseWrongApp(page, browser, cmd)) return;
   if (rx('studio.titleReadOnly').test(await page.title())) { log('  READ-ONLY.'); await browser.close(); process.exitCode = 3; return; }
   const fr = await editorFrame(page);
   const pane = fr && await treePane(page, fr);

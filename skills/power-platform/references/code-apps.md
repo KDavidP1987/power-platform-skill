@@ -81,6 +81,13 @@ one measure (about 3,200 cells), 65 to 90 ms for three measures (about 9,700 cel
 - **Choices** come back as numbers; the generated model carries the label map. Formatted values are
   available on reads.
 
+- **Refresh the data sources after every schema change.** A data source added before its global
+  choices existed lacked every choice column until `npx pa app refresh data-source --non-interactive`
+  ran. The generated schema also lists each lookup's virtual `<lookup>name` column, and selecting it
+  fails `0x80060888 Could not find a property named ...`: select real columns only. It lists no
+  navigation properties, so check every `@odata.bind` name against live metadata
+  (`dataverse-web-api.md` section 2).
+
 ## 4. Building it: rules as tested code, one loader, a reconciled total
 
 - **Port the business rules first, as pure functions with tests** (who may edit which measure in which
@@ -119,6 +126,12 @@ When the owner allows saving in the published app but no changes: put the flag i
 run. Before that push, find every walk that types into a cell and make any Save click conditional on
 the footer saying saving is off - fail closed, record the step as skipped. After the walks, query
 `modifiedon ge <walk start>` on every table the app can write; zero rows is the proof.
+
+- **Load once and pass the data down.** A child component that called the data-load hook again
+  rendered first with empty state ("Cannot read properties of undefined"). Load in one place, pass
+  props, and wrap each view in an error boundary so a failing view shows a message, not a blank page.
+- **Compare percentage bands on integers.** `495 / 450 * 100` is `110.00000000000001`, which read as
+  "Over" against a 110 band. Round (or work in whole basis points) before comparing with a threshold.
 
 ## 5. Designing it: do not port the canvas screen
 
@@ -250,15 +263,23 @@ Port the screen's job, then improve what it decides:
 
 1. `npm run build` (runs `tsc -b` then Vite).
 2. `npx pa app push --non-interactive`. The first push places the app in the **preferred solution**,
-   which defaults to the Default solution - not the project's. Pass `--solution-id <guid>` on the
-   first push, or add the app to the solution afterwards, before any export (`alm-pipelines.md`).
+   which defaults to the Default solution - not the project's (and a default-publisher logical
+   name). **Pass `--solution-id <guid>` on the first push**: proved, it creates the app directly in
+   the project's solution. Fallback for an app already pushed elsewhere: `AddSolutionComponent`
+   (component type 300) into the project solution, then `RemoveSolutionComponent` from the other one
+   (`dataverse-web-api.md` section 10). Either way, check solution membership as a build gate before
+   any export (`alm-pipelines.md`).
 3. **No Save, no Publish.** The push is the release. Prove it from a fresh session: reload the play
    URL until the footer's build stamp matches what was built. Three pushes became visible in 2 s,
    5 s and about 3 minutes. **A reused browser profile can keep serving the previous build** under
    the player's "You're using an old version of this app. Refresh" banner, and the banner's Refresh
    did not swap it: re-navigate to the play URL every 15 s until the stamp matches (fail after about
    3 minutes). Screenshot and design rounds need the same check - one round audited the day-old
-   build because only the walks waited for the stamp.
+   build because only the walks waited for the stamp. The plain play URL served a build 17 minutes
+   old after a push: load the URL the push prints (it carries `sourcetime`), and push the same build
+   again if it is still stale. In one session the player showed the new build, then reverted to the
+   old one after in-app hash navigation: **check the stamp on every capture**, and never click until
+   it matches (one cached player ran a whole triage on the old build).
 4. Share with `npx pa app share --principal <email>`.
 
 ## 8. Verifying in the player
@@ -285,6 +306,16 @@ Port the screen's job, then improve what it decides:
   runs, read the file in the page: wrap `URL.createObjectURL` to keep the Blob and read
   `blob.text()` when the anchor is clicked. Fetching the `blob:` URL from the host frame did not
   resolve. Check the row count, and that the column total equals the server aggregate.
+
+- **Drive the app through `frameLocator`.** Over `connectOverCDP`, `page.frames()` omitted the
+  cross-origin app iframe (blank names): evaluate through
+  `page.frameLocator('iframe[name="fullscreen-app-host"]').locator(...)`. A design or accessibility
+  checker that scans only top-level documents over CDP sees nothing of the app: run element checks
+  inside the frame. Extra tabs push the player to the background and `page.screenshot` times out:
+  close them and `bringToFront()` first.
+- **A restore re-fires flows.** Writing a stage back to undo a walk re-fired the stage-change flow (a
+  new history row, a digest notification, the entered-on date re-stamped). Re-plan a restore until
+  the plan is empty, and keep the notification log as the audit record.
 
 ## 9. Measures worth recording
 

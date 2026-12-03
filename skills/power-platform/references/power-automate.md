@@ -23,7 +23,7 @@
 19. Approvals: Teams, Outlook and the approval centre
 
 Lint definitions with `scripts/lint-flows.mjs <solution/src/Workflows>` - it checks most of what
-follows statically. Add `--entity-sets sets.json` to verify every entity set name,
+follows statically. Add `--entity-sets sets.json` (a file, or an inline `a,b` list) to verify every entity set name,
 `--date-only cols.json` to flag date-only columns used as instants, `--require-safe-recipients`
 while no message may reach a real person (section 10), and `--verbose` to print the trigger graph.
 Explain a failed run with `scripts/flow-runs.py why <flow>` (section 18).
@@ -327,6 +327,21 @@ created, so the dispatcher starts) that ends in a state nothing re-arms.
   the log must be complete, it belongs in a Dataverse-triggered flow (or native auditing) - with the
   loop and bookkeeping rules above. Keep owner, actor and "on behalf of" as separate columns.
 
+- **App-written state can switch a flow off without an error.** A loop guard keyed on "status is
+  Submitted and the lock column is not yet Submitted" never fired, because the app's own Patch wrote
+  the lock column in the same write as the status: the flow never ran, the app showed "Submitted",
+  and every app-side check passed. Key a trigger on the business state plus a marker **only the
+  flow writes** (a snapshot column still empty), and prove it by reading run history after a submit
+  made in the app (`flow-runs.py`).
+- **Name the writer of every column a flow computes from.** A flow that recomputed header totals from
+  a line column only the seed filled overwrote correct totals with 0; seeded demo rows hid it. Prove
+  a submit flow on a row the app created, never on seeded rows.
+- **A state-only update trigger misses creates**, and a merge flow that repoints earlier merges writes
+  its own trigger column (a self-trigger loop): move the repoint to another trigger or drop it.
+- **A Create-or-Delete counter must recount, not increment**: the delete payload carries no parent
+  lookup. Recount every parent with one FetchXML count grouped by parent (section 13), map it with
+  `json(concat('{', join(pairs, ','), '}'))`, and write only parents whose stored value differs.
+
 ## 5. Activation is the only compile
 
 Turning a flow on runs a **server-side template compile**. Nothing else does: `pac solution pack`,
@@ -399,6 +414,24 @@ Each of these packs, imports and passes a source audit that does not look for it
    failed on its first real morning. (Strictly a run-time failure, listed here because it hides in
    exactly the same place.)
 5. **An action reading another action not on its `runAfter` path** (section 5).
+
+**Four more, found in generated definitions** (each is a `lint-flows.mjs` rule from 0.59.0):
+
+- `createArray()` with no arguments is refused at run time ("createArray expects a comma separated
+  list of parameters"). An empty array is `json('[]')`.
+- Action names are global per flow, also across the cases of a Switch: the create fails "An item with
+  the same key has already been added". Suffix each case's actions.
+- `InitializeVariable` inside a scope (a Try, a Condition) fails activation
+  `InvalidVariableInitialization`. Initialise every variable at the root.
+- A Recurrence with `frequency: Hour` and `schedule.minutes` fails
+  `InvalidWorkflowTriggerRecurrenceSchedule`. Use frequency Hour with no schedule and a `startTime`
+  at the wanted minute.
+
+Also at run time: `empty()` over a choice value fails "'empty' expects its parameter to be an
+object, an array or a string ... Integer"; test a choice with `equals(x, null)`. The lint rule
+`empty-on-choice` knows `statecode` and `statuscode`, and any other choice column named in
+`--choices` (a file or `a,b`). The new rule ids: `createarray-empty`, `duplicate-action-name`,
+`variable-init-nested`, `recurrence-schedule-frequency`, `empty-on-choice`.
 
 ## 7. Dates, nulls and `if()`: defects that fail at run time, or never
 
@@ -479,6 +512,15 @@ running it is a trap:
   `workflow.clientdata` and confirm it matches git; open Flow checker on each; read about four weeks
   of run history for failures; walk the cross-flow chains (section 4).
 
+- **Deploy child flows first.** A parent that calls a child saves with "Expected non-empty Guid" when
+  the child's workflow id cannot be resolved yet: deploy the children, read their ids, then build and
+  deploy the callers. `deploy-flows.py` does this when a parent names its child as
+  `"workflowReferenceName": "flow:<child name>"`: children first, the reference replaced by the
+  child's id, an empty reference or a call cycle refused.
+- **A definition update through the API turns the flow Off.** Re-activate after every definition
+  PATCH and read the state back; flows deployed On were found Off after one. `deploy-flows.py`
+  turns a flow that was On back on after an update and reads the state back (0.59.0).
+
 ## 9. Who a flow runs as: connections, restricted reads, sharing
 
 Every action runs as the **owner of the connection** behind its connection reference. That owner's
@@ -522,6 +564,12 @@ privileges are part of the system's security, and their account is part of its a
   set the trigger's concurrency to 1 or, after the share on Failed, confirm the share exists and end
   the run as Succeeded. `lint-flows.mjs` warns on each shape (`grantaccess-parallel`,
   `grantaccess-duplicate-runs`).
+
+- **Creating connections may need a sign-in the agent is not allowed to take.** A connection needs a
+  token for the Power Apps service, and an auto-mode permission classifier refused agents fetching one.
+  Batch every build's connection creation into one script the person runs (plan by default; `--apply`
+  prints each connection's name and id), and bind the connection references from the printed ids.
+  Connection consent also stops on "Pick an account" unless the script passes the sign-in name.
 
 ## 10. Notifications: hidden failures and safety switches
 
@@ -652,6 +700,17 @@ ownership may have moved. Keep the cadence (immediate, daily, weekly) in a setti
   priority heading in the text plus an email with Importance High, or a Graph `chatMessage` post with
   importance from a named or service account.
 
+- **Record a redirect only when one happened.** In owner-only (test) mode, log "Redirected" only when
+  an intended recipient was replaced by the owner; a send already addressed to the owner logged as a
+  substitution makes the audit trail wrong.
+- **An action after a send's Failed branch leaves the run green.** Mark the attempt Failed in the log,
+  then end the branch with Terminate (Failed), or the failure never shows in run history.
+- **A failure alert carries the failed action's error text.** "TryFailed" alone needs a flow token to
+  diagnose. `result('Try')` lists only the Try scope's direct children, so a failure inside a
+  Condition is logged as "ActionFailed": put each branch's work in a named Scope, read
+  `union(result('Try'), result('<scope>'), ...)`, take the last entry whose code is not
+  `ActionFailed`, and write a fallback log row if that read itself fails.
+
 ## 11. Testing a sending or scheduled flow without mailing anyone
 
 A flow first switched on at go-live has never run. Prove it first:
@@ -694,6 +753,25 @@ command line. The procedure, after every deploy of a scheduled flow:
 Prove any calendar lookup inside it on known dates (a closure day, the day before, the day after) over
 the Web API first, and hoist invariant lookups ("is today a closure day") out of `Apply to each` to the
 top level with an early terminate - inside a per-person loop it cost two calls per person per run.
+
+**Rules that held across six template builds:**
+
+- **No flow is left On until it has run once** on sample data and the notification log shows
+  owner-only recipients. Scheduled flows deploy Off until then; a build that enabled twelve flows and
+  exercised one was sent back.
+- **`run-flow.py` refuses a stopped flow**: turn it on, run it once while its next scheduled run is
+  hours away, and turn it off again if it is not meant to run yet. A run with nothing due proves only
+  the empty path: seed one due row to prove the send path. Revert any test-time schedule change
+  before hand-back.
+- **Instant and child flows without their app**: a "<app> | Test harness" flow, kept Off with a
+  far-future schedule, that calls each app-called flow as a child. Turn it on, run it once with
+  `run-flow.py`, turn it off. Twelve flows were proved this way, every send to the owner.
+- **Wait 30-60 s after activation before the proof write.** A row written 2 s after the flow was
+  switched on never started it (one written 10 s after did). If nothing runs, write again before
+  debugging the flow.
+- **Classifier blocks are a stop, not a puzzle.** When a permission classifier refuses an activation
+  that could send messages, show the comms evidence and hand the person one `!` line; never switch the
+  comms mode off, activate by a state PATCH and switch it back (`orchestration.md` section 5).
 
 ## 12. Bulk writes are mail-merges
 

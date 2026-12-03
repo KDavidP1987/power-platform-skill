@@ -53,6 +53,20 @@ What it will and will not do:
     table, where a lookup created elsewhere already owns <lookup>name. The create would fail with
     0x80047013 "attribute ... already exists".
   - A 500 carrying SQL error 40197 is retried: the create was rolled back and a re-run succeeds.
+    So are a 500 carrying SQL error 1205 (a deadlock while other customisation runs), a 429
+    "Cannot start another [EntityCustomization]" (another metadata write holds the lock; waited out
+    like 0x80071151) and network errors (timeouts, resets). A stopped run is finished by re-running.
+  - A table has only one parental (Cascade delete) relationship: a second "onDelete": "Cascade"
+    lookup on one table is refused in the manifest, and against a live parental relationship in the
+    plan (the create fails 400 "Cannot create another parental relation"). Make secondary lookups
+    Restrict.
+  - An autonumber column's {SEQNUM:n} starts at 1000, not 1. "seed": N on the column sets the
+    first number with SetAutoNumberSeed, once, when the column is created (never on a live column:
+    a re-seed can repeat numbers).
+  - The publisher and the solution are created without the solution header (it names a solution
+    that does not exist yet: 404), and a failed create of either stops the run there.
+  - A choice option label that reads back blank (LocalizedLabels empty) is re-read once, and a
+    label still blank is reported as unknown, never as a change.
   - --plan prints, per table, whether it is new and how many items it would add and already has.
   - Select before apply: --plan records its change list under .ship-work/plans/ (in the folder it
     runs from; PP_PLAN_DIR overrides). An apply computes the list again, read-only, and refuses (exit
@@ -77,6 +91,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import http.client
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -225,6 +240,9 @@ def validate(m):
             elif ty == "autonumber":
                 if not isinstance(c.get("format"), str) or "{SEQNUM:" not in c["format"]:
                     errs.append("%s: autonumber needs a format containing {SEQNUM:n}, e.g. \"REQ-{SEQNUM:5}\"" % cw)
+                sd = c.get("seed")
+                if sd is not None and (not isinstance(sd, int) or isinstance(sd, bool) or sd < 0):
+                    errs.append("%s: autonumber \"seed\" must be a whole number of 0 or more" % cw)
             elif ty == "choice":
                 opts = c.get("options")
                 if not isinstance(opts, list) or not opts or not all(isinstance(o, str) and o.strip() for o in opts):
@@ -250,6 +268,11 @@ def validate(m):
         # column (or the primary name) on one of them fails the create with 0x80047013 "attribute
         # already exists". Display names must be unique too, or the app binds the wrong column.
         named_cols = [c for c in cols if isinstance(c, dict) and isinstance(c.get("schemaName"), str)]
+        parental = [c["schemaName"] for c in named_cols if c.get("type") == "lookup" and c.get("onDelete") == "Cascade"]
+        if len(parental) > 1:
+            errs.append("%s: lookups %s are all \"onDelete\": \"Cascade\" - a table can have only one parental "
+                        "relationship (the second create fails 400 \"Cannot create another parental relation\"); "
+                        "keep Cascade on the true parent and make the others Restrict" % (where, ", ".join(parental)))
         logicals = {c["schemaName"].lower() for c in named_cols}
         if isinstance(pn, dict) and isinstance(pn.get("schemaName"), str):
             logicals.add(pn["schemaName"].lower())
@@ -524,12 +547,13 @@ class WebApi:
                 # was rolled back and a re-run succeeds), and on a metadata create the two
                 # eventual-consistency signatures: a spurious 400 straight after a table create,
                 # and 0x80040216. Everything else is rethrown with the server's message.
-                transient = e.code in (429, 502, 503, 504) or (e.code == 500 and "40197" in text) or (
+                transient = e.code in (429, 502, 503, 504) or (e.code == 500 and (
+                    "40197" in text or "Sql Number: 1205" in text or "deadlock" in text.lower())) or (
                     metadata_post and (e.code == 400 or "0x80040216" in text))
                 last = "HTTP %d - %s" % (e.code, detail[:500])
                 # 0x80071151: another customization holds the org-wide lock (a solution import, or
                 # a Power Pages site still provisioning). It lasts minutes, so it gets its own budget.
-                if "0x80071151" in text and attempt < 14:
+                if ("0x80071151" in text or (e.code == 429 and "Cannot start another" in text)) and attempt < 14:
                     print("  customization lock held elsewhere; waiting 20 s (attempt %d of 13)" % attempt,
                           file=sys.stderr)
                     SLEEP(20)
@@ -538,7 +562,7 @@ class WebApi:
                     SLEEP(float(e.headers.get("Retry-After") or 3 * attempt))
                     continue
                 raise ApiError("%s %s failed: %s" % (method, short, last))
-            except (urllib.error.URLError, OSError) as e:
+            except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
                 last = str(e)
                 if attempt < 4:
                     SLEEP(2 ** attempt)
@@ -680,7 +704,10 @@ def build_plan(api, m, ctx):
                                    "version": "1.0.0.0",
                                    "publisherid@odata.bind": "/publishers(%s)" % ctx["publisherid"]})
             got = fetch_solution(api, sol_name)
-            ctx["solutionid"] = got and got.get("solutionid")
+            if not got:
+                raise ApiError("solution %s was created but cannot be read back - stopped here, before any "
+                               "table, so nothing lands outside the solution" % sol_name)
+            ctx["solutionid"] = got.get("solutionid")
         p.add("+ solution %s" % sol_name, mk_sol)
 
     own = {t["schemaName"].lower() for t in m["tables"]}
@@ -730,10 +757,28 @@ def build_plan(api, m, ctx):
                     if "default" not in c:
                         p.warnings.append("%s.%s has no \"default\" in the manifest: every new row will read No. "
                                           "Set \"default\": true or false to make it a decision" % (ln, c["schemaName"]))
+                if c["type"] == "autonumber":
+                    if c.get("seed") is not None:
+                        desc += ", first number %d" % c["seed"]
+                    else:
+                        p.warnings.append("%s.%s: {SEQNUM:n} starts at 1000, not 1 (the first row reads %s). Add "
+                                          "\"seed\": 1 to the column to start lower; the seed is set once, when the "
+                                          "column is created" % (ln, c["schemaName"],
+                                                                 re.sub(r"\{SEQNUM:(\d+)\}",
+                                                                        lambda g: "1000".zfill(int(g.group(1))),
+                                                                        c["format"])))
                 p.add("+ column %s.%s (%s)" % (ln, c["schemaName"], desc),
                       lambda ln=ln, c=c: api.post("EntityDefinitions(LogicalName='%s')/Attributes" % ln,
                                                   attribute_body(c, base, lcid), solution=sol_name), ln)
+                if c["type"] == "autonumber" and c.get("seed") is not None:
+                    p.add("+ seed %s.%s at %d (SetAutoNumberSeed)" % (ln, c["schemaName"], c["seed"]),
+                          lambda ln=ln, c=c: api.post("SetAutoNumberSeed", {
+                              "EntityName": ln, "AttributeName": c["schemaName"].lower(), "Value": c["seed"]}), ln)
                 continue
+            if c["type"] == "autonumber" and c.get("seed") is not None:
+                p.warnings.append("%s.%s exists: its \"seed\" is not applied to a live column (a re-seed can "
+                                  "repeat numbers); run SetAutoNumberSeed by hand if it is really wanted"
+                                  % (ln, c["schemaName"]))
             if cl in st["of"]:
                 continue          # reserved_live has reported it as a conflict
             p.have(ln)
@@ -754,7 +799,12 @@ def build_plan(api, m, ctx):
                     v = base + i
                     if v in live:
                         p.have(ln)
-                        if live[v] != lab:
+                        if live[v] is None:
+                            live[v] = reread_option_label(api, ln, cl, v)
+                        if live[v] is None:
+                            p.warnings.append("%s.%s option %d reads back with a blank label (twice) - unknown, not "
+                                              "treated as a change" % (ln, cl, v))
+                        elif live[v] != lab:
                             p.warnings.append("%s.%s option %d is '%s' live and '%s' in the manifest - not changed "
                                               "(options are append-only)" % (ln, cl, v, live[v], lab))
                         continue
@@ -789,6 +839,13 @@ def build_plan(api, m, ctx):
                 p.conflicts.append("%s.%s: lookup target %s does not exist and this manifest does not create it - "
                                    "deploy its owner first" % (ln, cl, tg))
                 continue
+            if c.get("onDelete") == "Cascade" and st is not None:
+                other = live_parental(api, ln, ctx)
+                if other:
+                    p.conflicts.append("%s.%s: onDelete Cascade, but %s already has the parental relationship %s; a "
+                                       "table can have only one (400 \"Cannot create another parental relation\") - "
+                                       "make this lookup Restrict" % (ln, cl, ln, other))
+                    continue
             rel = relationship_name(m["publisher"]["prefix"], t["schemaName"], c["schemaName"])
             if "onDelete" not in c and is_shared(tg, shared_patterns(m)[0]):
                 p.warnings.append("%s.%s -> %s has no \"onDelete\": it will be RemoveLink, so deleting a row of the "
@@ -806,6 +863,30 @@ def build_plan(api, m, ctx):
                   lambda t=t, c=c: api.post("RelationshipDefinitions", relationship_body(m, t, c, lcid),
                                             solution=sol_name), ln)
     return p
+
+
+def live_parental(api, ln, ctx):
+    """The schema name of a live parental (Cascade delete) relationship on table ln, or None."""
+    cache = ctx.setdefault("parental", {})
+    if ln not in cache:
+        r = api.get("EntityDefinitions(LogicalName='%s')/ManyToOneRelationships"
+                    "?$select=SchemaName,CascadeConfiguration" % ln)
+        cache[ln] = next((x.get("SchemaName") for x in r.get("value") or []
+                          if (x.get("CascadeConfiguration") or {}).get("Delete") == "Cascade"), None)
+    return cache[ln]
+
+
+def reread_option_label(api, ln, cl, v):
+    """One more read of a choice option whose label came back blank: metadata reads can disagree."""
+    SLEEP(2)
+    r = api.get("EntityDefinitions(LogicalName='%s')/Attributes/Microsoft.Dynamics.CRM.PicklistAttributeMetadata"
+                "?$select=LogicalName&$expand=OptionSet($select=Options)" % ln)
+    for a in r.get("value") or []:
+        if a.get("LogicalName") == cl:
+            for o in (a.get("OptionSet") or {}).get("Options") or []:
+                if int(o["Value"]) == v:
+                    return label_of(o.get("Label"))
+    return None
 
 
 def reserved_live(p, ln, st, c):
@@ -900,7 +981,7 @@ def read_back(api, m):
                         problems.append("%s.%s option %d '%s' MISSING" % (ln, cl, base + i, lab))
                     else:
                         n["options"] += 1
-                        if live[base + i] != lab:
+                        if live[base + i] is not None and live[base + i] != lab:
                             warnings.append("%s.%s option %d reads '%s', manifest '%s'" % (ln, cl, base + i,
                                                                                          live[base + i], lab))
             if c["type"] == "lookup" and cl in st["attrs"]:
@@ -1072,6 +1153,12 @@ class FakeDataverse:
         self.flaky = set()           # metadata paths that answer 400 once (the post-create race)
         self.sql40197 = set()        # paths that answer 500 with SQL error 40197 once (rolled back)
         self.publishes = 0
+        self.lock429 = set()         # paths that answer 429 "Cannot start another [EntityCustomization]" once
+        self.deadlock = set()        # paths that answer 500 with SQL error 1205 once
+        self.fail_create = set()     # "publishers" / "solutions": the create answers 404
+        self.headers_seen = {}       # write path -> the solution header it carried
+        self.seeds = {}              # (entity, attribute) -> SetAutoNumberSeed value
+        self.blank_once = set()      # (entity, attribute, value): the option label reads blank once
         owner = self.add_solution("core_shared", self.add_publisher("corepublisher", "core", 20000))
         self.add_entity("core_person", owner, {"core_name": "StringType"})
 
@@ -1110,6 +1197,18 @@ class FakeDataverse:
         self.calls.append((method, p))
         sol = headers.get("mscrm.solutionuniquename")
         lab = lambda b: label_of((b or {}).get("Label") if "Label" in (b or {}) else b)
+        if method != "GET":
+            self.headers_seen.setdefault(p, sol)
+        if method == "POST" and p in self.lock429:
+            self.lock429.discard(p)
+            return 429, {"error": {"message": "Cannot start another [EntityCustomization] because there is a "
+                                              "previous [EntityCustomization] running at this moment."}}
+        if method == "POST" and p in self.deadlock:
+            self.deadlock.discard(p)
+            return 500, {"error": {"message": "Sql error: Generic SQL error. Sql Number: 1205 Transaction was "
+                                              "deadlocked on lock resources with another process."}}
+        if method == "POST" and p in self.fail_create:
+            return 404, {"error": {"message": "The solution unique name is not valid"}}
         if method == "POST" and p in self.flaky:
             self.flaky.discard(p)
             return 400, {"error": {"message": "metadata not yet committed"}}
@@ -1137,6 +1236,11 @@ class FakeDataverse:
                                        for c in self.components if c["solutionid"] == sid]}
             if p.startswith("EntityDefinitions?"):
                 return 200, {"value": [{"LogicalName": k, "MetadataId": e["id"]} for k, e in self.entities.items()]}
+            mr = re.match(r"EntityDefinitions\(LogicalName='([^']+)'\)/ManyToOneRelationships", p)
+            if mr:
+                e = self.entities.get(mr.group(1)) or {"attrs": {}}
+                return 200, {"value": [{"SchemaName": "rel_" + k, "CascadeConfiguration": {"Delete": a["delete"]}}
+                                       for k, a in e["attrs"].items() if a.get("delete")]}
             mt = re.match(r"EntityDefinitions\(LogicalName='([^']+)'\)(/Attributes/Microsoft\.Dynamics\.CRM\."
                           r"(Picklist|Lookup|Boolean)AttributeMetadata)?", p)
             if mt:
@@ -1144,9 +1248,19 @@ class FakeDataverse:
                 if e is None:
                     return 404, {"error": {"message": "Could not find entity"}}
                 if mt.group(3) == "Picklist":
-                    return 200, {"value": [{"LogicalName": k, "OptionSet": {"Options": [
-                        {"Value": v, "Label": {"UserLocalizedLabel": {"Label": l}}} for v, l in a["options"].items()]}}
-                        for k, a in e["attrs"].items() if a["type"] == "PicklistType"]}
+                    out = []
+                    for k, a in e["attrs"].items():
+                        if a["type"] != "PicklistType":
+                            continue
+                        opts = []
+                        for v, l in a["options"].items():
+                            if (mt.group(1), k, v) in self.blank_once:
+                                self.blank_once.discard((mt.group(1), k, v))
+                                opts.append({"Value": v, "Label": {"LocalizedLabels": [], "UserLocalizedLabel": None}})
+                            else:
+                                opts.append({"Value": v, "Label": {"UserLocalizedLabel": {"Label": l}}})
+                        out.append({"LogicalName": k, "OptionSet": {"Options": opts}})
+                    return 200, {"value": out}
                 if mt.group(3) == "Boolean":
                     return 200, {"value": [{"LogicalName": k, "DefaultValue": a.get("default")}
                                            for k, a in e["attrs"].items() if a["type"] == "BooleanType"]}
@@ -1213,6 +1327,9 @@ class FakeDataverse:
             if body["Value"] in a["options"]:
                 return 400, {"error": {"message": "option value already exists"}}
             a["options"][body["Value"]] = lab(body)
+            return 204, None
+        if p == "SetAutoNumberSeed":
+            self.seeds[(body["EntityName"], body["AttributeName"])] = body["Value"]
             return 204, None
         if p == "PublishAllXml":
             self.publishes += 1
@@ -1353,6 +1470,11 @@ def selftest():
                 default="yes"),
             "a lookup onDelete that is not a delete behaviour": lambda m: m["tables"][1]["columns"][6].update(
                 onDelete="SetNull"),
+            "two Cascade (parental) lookups on one table": lambda m: (
+                m["tables"][1]["columns"][5].update(onDelete="Cascade"),
+                m["tables"][1]["columns"][6].update(onDelete="Cascade")),
+            "an autonumber seed that is not a whole number": lambda m: m["tables"][1]["columns"][0].update(
+                seed="one"),
         }
         for name, mutate in bad_cases.items():
             m = copy.deepcopy(base)
@@ -1397,7 +1519,7 @@ def selftest():
         for tbl in m_pc["tables"]:
             for col in tbl.get("columns", []):
                 if col.get("type") == "lookup" and "onDelete" not in col:
-                    col["onDelete"] = "Cascade"
+                    col["onDelete"] = "Cascade" if col["target"].startswith("abc_") else "Restrict"
         rc, out_pc = go(m_pc, org, "--plan")
         check("an explicit onDelete on a parent-child lookup silences its warning",
               rc == 0 and "no \"onDelete\" set" not in out_pc)
@@ -1423,6 +1545,43 @@ def selftest():
               re.search(r"abc_category\s+NEW, 3 to add, 0 present", out) is not None
               and re.search(r"abc_request\s+NEW, 8 to add, 0 present", out) is not None)
         check("the token is never printed", "fixture-token" not in out)
+        check("plan warns that {SEQNUM:n} starts at 1000 when no seed is given",
+              "abc_request.abc_number: {SEQNUM:n} starts at 1000" in out and "REQ-01000" in out)
+
+        # --- autonumber seed, solution header, fail-fast on publisher create, retries
+        fake_sd, org_sd = env()
+        m_sd = copy.deepcopy(base)
+        m_sd["tables"][1]["columns"][0]["seed"] = 1
+        fake_sd.lock429.add("EntityDefinitions")
+        fake_sd.deadlock.add("RelationshipDefinitions")
+        rc, out_sd = go(m_sd, org_sd)
+        check("a seed is set once with SetAutoNumberSeed after the column is created",
+              rc == 0 and fake_sd.seeds == {("abc_request", "abc_number"): 1} and "starts at 1000" not in out_sd)
+        check("publisher and solution creates carry no solution header",
+              fake_sd.headers_seen.get("publishers") is None and fake_sd.headers_seen.get("solutions") is None
+              and fake_sd.headers_seen.get("EntityDefinitions") == "abc_requests")
+        check("a 429 \"Cannot start another [EntityCustomization]\" is waited out, not fatal",
+              rc == 0 and not fake_sd.lock429)
+        check("a 500 with SQL error 1205 (deadlock) is retried, not fatal", rc == 0 and not fake_sd.deadlock)
+        n_sd = len(fake_sd.calls)
+        rc, out_sd2 = go(m_sd, org_sd)
+        check("a re-run never re-seeds a live autonumber column", rc == 0 and not writes(fake_sd, n_sd))
+        fake_pf, org_pf = env()
+        fake_pf.fail_create.add("publishers")
+        rc, out_pf = go(base, org_pf)
+        check("a failed publisher create stops the run there (exit 2, no later write)",
+              rc == 2 and "FAILED" in out_pf and [p for _, p in writes(fake_pf)] == ["publishers"])
+        fake_pc, org_pc = env()
+        go(m_pc, org_pc)
+        m_pc2 = copy.deepcopy(m_pc)
+        m_pc2["tables"][1]["columns"][6]["onDelete"] = "Restrict"
+        m_pc2["tables"][1]["columns"].append({"schemaName": "abc_parent2", "displayName": "Second parent",
+                                              "type": "lookup", "target": "abc_category", "onDelete": "Cascade"})
+        m_pc2["tables"][1]["columns"][5]["onDelete"] = "Restrict"     # the manifest alone now looks fine
+        n_pc = len(fake_pc.calls)
+        rc, out_pc2 = go(m_pc2, org_pc)
+        check("a new Cascade lookup on a table with a live parental relationship is a CONFLICT, nothing written",
+              rc == 1 and "already has the parental relationship" in out_pc2 and not writes(fake_pc, n_pc))
 
         # --- select before apply: an apply acts only on a plan it matches
         shutil.rmtree(os.environ["PP_PLAN_DIR"], ignore_errors=True)
@@ -1546,6 +1705,21 @@ def selftest():
         check("apply inserts only the new option, then publishes",
               rc == 0 and w == ["InsertOptionValue", "PublishAllXml"]
               and req["abc_status"]["options"].get(100000003) == "Cancelled")
+
+        # --- a label that reads back blank is re-read, never reported as a change
+        fake.blank_once.add(("abc_request", "abc_status", 100000001))
+        rc, out = go(m2, org, "--plan")
+        check("a blank option label is re-read once and not reported as a change",
+              rc == 0 and "'None'" not in out and "blank label" not in out and "Changes (0)" in out)
+        fake.blank_once.add(("abc_request", "abc_status", 100000001))
+        fake.blank_once.add(("abc_request", "abc_status", 100000001))
+        real_reread = globals()["reread_option_label"]
+        globals()["reread_option_label"] = lambda *a: None
+        rc, out = go(m2, org, "--plan")
+        globals()["reread_option_label"] = real_reread
+        fake.blank_once.clear()
+        check("a label blank on both reads is reported as unknown, not as a differing label",
+              rc == 0 and "blank label (twice)" in out and "'None'" not in out)
 
         # --- a relabel in the manifest is reported, never written
         m3 = copy.deepcopy(m2)

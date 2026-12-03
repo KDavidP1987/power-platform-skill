@@ -556,6 +556,17 @@ removed fully first (section 3, staging rule). Write the "last push" record only
 successful push. If the authoring tools cannot write into a cloud-synced long path (observed with
 one sync client), build in a local temp directory, compile from there, and copy back.
 
+- **Release a held push only after SAVE LANDED.** One build wrote "saved" to
+  `.ship-work/release-session` in the same command as `save`; save exited 7 (the saved time could not
+  be read), the hold released anyway, Studio tore the editor down and the push was lost. Write the
+  release file only after reading SAVE LANDED; when save exits 7 with Save greyed, `dirty` then `save`
+  landed both times. From 0.59.0 `canvas-mcp.py hold` releases only when `save-proof.json` is newer
+  than the push; a bare "saved" waits, and a save you proved by hand is released with "saved by hand".
+- **After any Studio-side step, sync and diff.** A staged first push (screens without galleries, then
+  `insert-gallery`, then the full push) came back with formula `Y` values on hidden phone-only
+  rectangles saved as literals (`=botY` as `=704`); the full push restored them and `sync --diff`
+  caught it. Run `sync --diff` after `insert-gallery` or `delete-control` before trusting the saved app.
+
 ## 5. Proving a save and a publish
 
 | Question | The only evidence that answers it |

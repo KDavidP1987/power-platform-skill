@@ -38,6 +38,17 @@ Values:
     "nav" overrides it. A target seeded earlier in the same file resolves in the same run.
   - "=today", "=today-10", "=today+7" become a date in "timezone" (or the machine's zone).
   - CSV: a header row of logical names; empty cells are left out.
+  - Dates and times are strict ISO 8601 ("2026-03-15", "2026-03-15T10:00:00Z"); a value that starts
+    like a date but is malformed ("2026-03-15T010:00") is refused before any call - the Web API
+    would answer 400 for every such row.
+  - Circular lookups (a person's current team, created after the person; a unit's manager, who
+    belongs to the unit): list those columns in the table's "after": ["app_currentteam"]. The rows
+    are created without them, and a second pass, once every table is seeded, sets each one ONLY
+    where the live lookup is empty ("would link" / "linked"); a lookup already pointing elsewhere is
+    reported and left alone.
+  - Row ownership: seeded rows are owned by whoever runs the seed, so tests of user-level (Basic)
+    security need each row owned by its person. Seed "ownerid" as a lookup:
+    {"lookup": "systemuser", "key": "internalemailaddress", "value": "<address>", "nav": "ownerid"}.
 
 Rows are matched by "key" (one column whose value is unique among seed rows). An existing row is
 never overwritten unless --update, and then only the columns the seed file names.
@@ -69,6 +80,8 @@ cleanup run because the script can delete, and allowed a read-only listing of th
 Options:
     --org URL           environment URL (or "org" in the seed file)
     --only TABLE        just this table (repeatable)
+    --rows A:B          only rows A to B (1-based, inclusive) of each table: chunk a large seed into
+                        foreground runs of a few hundred rows (about 400 rows under two minutes)
     --token-cmd CMD     command printing a Dataverse token ("{org}" replaced)
     --token-env NAME    variable holding the token (default DATAVERSE_TOKEN)
     --selftest          offline tests against a simulated Web API
@@ -90,6 +103,25 @@ from _ppapi import (ApiError, FakeTransport, PlanRefused, check_plan, consume_pl
                     odata_literal, plan_key, record_plan)
 
 TODAY_RE = re.compile(r"^=today(?:([+-])(\d+))?$")
+DATEISH_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,7})?)?(Z|[+-]\d{2}:\d{2})?)?$")
+
+
+def bad_datetime(v):
+    """A reason when v starts like a date but is not strict ISO 8601, else None."""
+    if not isinstance(v, str) or not DATEISH_RE.match(v):
+        return None
+    if not ISO_RE.match(v):
+        return "%r is not ISO 8601 (YYYY-MM-DD or YYYY-MM-DDThh:mm[:ss][Z|+hh:mm])" % v
+    try:
+        datetime.datetime.strptime(v[:10], "%Y-%m-%d")
+        if len(v) > 10:
+            hh, mm = int(v[11:13]), int(v[14:16])
+            if hh > 23 or mm > 59:
+                raise ValueError
+    except ValueError:
+        return "%r is not a real date or time" % v
+    return None
 
 
 class SeedError(Exception):
@@ -110,7 +142,7 @@ def today_in(tz):
     return datetime.date.today()
 
 
-def load_seed(path):
+def load_seed(path, rows_arg=None):
     try:
         with open(path, encoding="utf-8-sig") as f:
             s = json.load(f)
@@ -132,7 +164,27 @@ def load_seed(path):
             raise SeedError("%s: duplicate %s value(s): %s" % (t["table"], t["key"], ", ".join(map(str, dup))))
         if t.get("cleanup") not in (None, "delete", "restore"):
             raise SeedError("%s: cleanup is \"delete\" or \"restore\"" % t["table"])
+        bad = ["%s %s.%s: %s" % (t["table"], r.get(t["key"]), c, bad_datetime(v))
+               for r in rows for c, v in r.items() if bad_datetime(v)]
+        if bad:
+            raise SeedError("malformed date or time value(s), nothing was called:\n  " + "\n  ".join(bad[:20]) +
+                            ("\n  ... and %d more" % (len(bad) - 20) if len(bad) > 20 else ""))
+        after = t.get("after") or []
+        if not isinstance(after, list) or not all(isinstance(c, str) for c in after):
+            raise SeedError("%s: \"after\" is a list of lookup column names" % t["table"])
+        for r in rows:
+            for c in after:
+                if c in r and not (isinstance(r[c], dict) and "lookup" in r[c]):
+                    raise SeedError("%s %s: \"after\" column %s must be a lookup {\"lookup\", \"key\", \"value\"}"
+                                    % (t["table"], r.get(t["key"]), c))
         t["_rows"] = rows
+    if rows_arg:
+        m = re.match(r"^(\d+):(\d+)$", rows_arg)
+        if not m or int(m.group(1)) < 1 or int(m.group(2)) < int(m.group(1)):
+            raise SeedError("--rows takes A:B, 1-based and inclusive, e.g. 1:400")
+        a, b = int(m.group(1)), int(m.group(2))
+        for t in s.get("tables") or []:
+            t["_rows"] = t["_rows"][a - 1:b]
     return s
 
 
@@ -234,10 +286,12 @@ def cmd_seed(dv, meta, seed, only, apply, update, today):
         meta.table(t["table"])
         live = existing(dv, meta, t["table"], key)
         n = {"create": 0, "skip": 0, "drift": 0}
+        after = set(t.get("after") or [])
         for row in t["_rows"]:
             k = str(row[key])
             try:
-                body, plain = to_payload(row, t["table"], meta, dv, today, created)
+                body, plain = to_payload({c: v for c, v in row.items() if c not in after}, t["table"], meta, dv,
+                                         today, created)
             except Finding as e:
                 print("FINDING %s" % e)
                 bad += 1
@@ -269,9 +323,55 @@ def cmd_seed(dv, meta, seed, only, apply, update, today):
                 print("would create %s %s" % (t["table"], k))
             n["create"] += 1
         print("%s: %d to create, %d present, %d drifted" % (t["table"], n["create"], n["skip"], n["drift"]))
+    bad += link_pass(dv, meta, seed, only, apply, today, created)
     if not apply:
         print("plan only: nothing was written. Re-run with --apply.")
     return 1 if bad else 0
+
+
+def link_pass(dv, meta, seed, only, apply, today, created):
+    """The deferred "after" lookups: set each one only where the live lookup is empty. Returns findings."""
+    bad = 0
+    for t in seed.get("tables") or []:
+        after = t.get("after") or []
+        if not after or (only and t["table"] not in only):
+            continue
+        m = meta.table(t["table"])
+        n = {"link": 0, "have": 0}
+        for row in t["_rows"]:
+            k = str(row[t["key"]])
+            cols = [c for c in after if c in row]
+            if not cols:
+                continue
+            try:
+                body, plain = to_payload({c: row[c] for c in cols}, t["table"], meta, dv, today, created)
+            except Finding as e:
+                print("FINDING %s" % e)
+                bad += 1
+                continue
+            ident = created.get((t["table"], k))
+            live = {}
+            if ident and not str(ident).startswith("<"):
+                live = dv.get("%s(%s)?$select=%s" % (m["set"], ident, ",".join("_%s_value" % c for c in cols))) or {}
+            todo = {}
+            for c in cols:
+                have, want = live.get("_%s_value" % c), plain.get("_%s_value" % c)
+                nav = (row[c].get("nav") or c) + "@odata.bind"
+                if have and want and str(have).lower() == str(want).lower():
+                    n["have"] += 1
+                elif have:
+                    print("linked elsewhere %s %s.%s - left alone (deferred links only fill empty lookups)"
+                          % (t["table"], k, c))
+                    n["have"] += 1
+                else:
+                    todo[nav] = body[nav]
+                    print("%s %s %s.%s -> %s %s" % ("linked" if apply else "would link", t["table"], k, c,
+                                                    row[c]["lookup"], row[c]["value"]))
+                    n["link"] += 1
+            if todo and apply:
+                dv.call("PATCH", "%s(%s)" % (m["set"], ident), todo)
+        print("%s: %d deferred link(s) to set, %d already set" % (t["table"], n["link"], n["have"]))
+    return bad
 
 
 def cmd_check(dv, meta, seed, only, today):
@@ -396,6 +496,7 @@ def run(argv, transport=None, today=None):
     ap.add_argument("--seed")
     ap.add_argument("--org")
     ap.add_argument("--only", action="append")
+    ap.add_argument("--rows")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--update", action="store_true")
     ap.add_argument("--token-cmd")
@@ -411,7 +512,7 @@ def run(argv, transport=None, today=None):
         print("list never writes; run cleanup --apply to delete or restore")
         return 2
     try:
-        seed = load_seed(a.seed)
+        seed = load_seed(a.seed, a.rows)
     except SeedError as e:
         print("seed file error: %s" % e)
         return 2
@@ -524,7 +625,12 @@ def _fake():
     def patch(u, b):
         s = u.split("/api/data/v9.2/")[1].split("(")[0]
         ident = u.split("(")[1].split(")")[0]
-        next(r for r in db[s] if r[s[:-1] + "id"] == ident).update(b)
+        row = next(r for r in db[s] if r[s[:-1] + "id"] == ident)
+        for k, v in b.items():
+            if "@odata.bind" in k:
+                row["_%s_value" % k.split("@")[0]] = v.split("(")[1].rstrip(")")
+            else:
+                row[k] = v
         return 204, {}, None
 
     def delete(u, b):
@@ -673,6 +779,58 @@ def selftest():
             r0 = json.load(f)
         check("a check records its time and result for the Stop gate", r1["clean"] is False and r0["clean"] is True
               and r0["at"].endswith("Z") and len(r0["at"]) == 24)
+
+        # strict ISO 8601: a malformed time is refused before any call
+        bad_dt = json.loads(json.dumps(seed))
+        bad_dt["tables"][1]["rows"][0]["app_dueon"] = "2026-03-15T010:00"
+        t, db = _fake()
+        rc, out = go(t, "seed", "--seed", write(bad_dt))
+        check("a malformed date-time (T010:00) is refused before any call",
+              rc == 2 and "not ISO 8601" in out and "T010:00" in out and not t.calls)
+        ok_dt = json.loads(json.dumps(seed))
+        ok_dt["tables"][1]["rows"][0]["app_dueon"] = "2026-03-15T10:00:00Z"
+        check("a well-formed ISO 8601 date-time loads", bad_datetime("2026-03-15T10:00:00Z") is None
+              and bad_datetime("2026-03-15") is None and bad_datetime("2026-02-30") is not None
+              and bad_datetime("Laptop 14in") is None)
+
+        # deferred "after" links: circular lookups set in a second pass, only where empty
+        circ = json.loads(json.dumps(seed))
+        circ["tables"][0]["after"] = ["app_currentloan"]
+        circ["tables"][0]["rows"][1]["app_currentloan"] = {"lookup": "app_loan", "key": "app_borrower",
+                                                           "value": "[SAMPLE] Borrower A"}
+        t, db = _fake()
+        pc = write(circ)
+        rc, out = go(t, "seed", "--seed", pc)
+        check("plan lists the deferred link after the rows it needs",
+              rc == 0 and "would link app_asset A-02.app_currentloan -> app_loan [SAMPLE] Borrower A" in out
+              and out.index("would create app_loan") < out.index("would link app_asset"))
+        rc, out = go(t, "seed", "--seed", pc, "--apply")
+        a2 = next((r for r in db["app_assets"] if r["app_assettag"] == "A-02"), {})
+        check("apply creates the rows without the circular lookup, then links it",
+              rc == 0 and a2.get("_app_currentloan_value") == (db["app_loans"] or [{}])[0].get("app_loanid")
+              and t.writes()[-1][0] == "PATCH")
+        n = len(t.writes())
+        rc, out = go(t, "seed", "--seed", pc, "--apply")
+        check("a re-run leaves a set link alone and writes nothing", rc == 0 and len(t.writes()) == n
+              and "0 deferred link(s) to set, 1 already set" in out)
+        a2["_app_currentloan_value"] = "someone-else"
+        rc, out = go(t, "seed", "--seed", pc, "--apply")
+        check("a link already pointing elsewhere is reported and never overwritten",
+              rc == 0 and len(t.writes()) == n and "linked elsewhere app_asset A-02.app_currentloan" in out
+              and a2["_app_currentloan_value"] == "someone-else")
+        bad_after = json.loads(json.dumps(circ))
+        bad_after["tables"][0]["rows"][1]["app_currentloan"] = "not a lookup"
+        rc, out = go(t, "seed", "--seed", write(bad_after))
+        check("an \"after\" column that is not a lookup is refused", rc == 2 and "must be a lookup" in out)
+
+        # --rows A:B chunks each table
+        t, db = _fake()
+        p = write(seed)
+        rc, out = go(t, "seed", "--seed", p, "--rows", "2:2", "--apply")
+        check("--rows 2:2 seeds only the second row of each table (a table with one row seeds none)",
+              rc == 0 and [r["app_assettag"] for r in db["app_assets"]] == ["A-02"] and len(db["app_loans"]) == 0)
+        rc, out = go(t, "seed", "--seed", p, "--rows", "2:1")
+        check("a reversed --rows range is refused", rc == 2 and "--rows takes A:B" in out)
 
         t, db = _fake()
         rc, out = go(t, "check", "--seed", write({"org": "https://example.crm.dynamics.com", "tables": []}))

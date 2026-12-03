@@ -381,6 +381,15 @@ in Preview, against the same data, before theorising (`browser-verification.md` 
   `AsType(Owner, [@Users])`; direct dot access fails. Note `'Owning User'` is whoever owns the row -
   for seeded data, whoever created it - not the business owner column the app maintains.
 
+- **Nested record scopes: alias the outer table.** Inside `LookUp(colInner, ... = ThisRecord.id)` nested
+  in `Filter(colOuter, ...)`, `ThisRecord` is the INNER row, so the filter matched nothing and line
+  totals were never saved. A `Filter` on another table nested inside `LookUp(Orders, ...)` resolved
+  its bare column names (`createdon`) against the OUTER row: "The specified column is not accessible
+  in this context". Alias the outer source (`Filter(colOuter As o, ...)`), or compute the inner query
+  first in `With()`. `check-pa-yaml.mjs` warns on `ThisRecord` inside a nested scope (0.59.0).
+- **A lookup to a table that is not a data source** fails "'.' operator cannot be used on Error
+  values": add the target table as a data source.
+
 ## 6. Delegation and the data row limit - it applies to Dataverse too
 
 Measured on a live app with a 2,282-row table and the row limit at 2,000:
@@ -633,6 +642,15 @@ equality on another table's ordinary column delegated - prove each column by tra
 - **Diagnosing a dead source:** `If(CountRows(Source) = 0, "A", "B")` in a label - blank means the
   expression faulted (source), not that the table is empty.
 
+- **Do not rely on Excel-style `;` sections in a `Text()` format** (positive;negative;zero): they are
+  not among Power Fx's documented placeholders. Branch with `If(x < 0, ...)` instead.
+  `check-canvas-format.mjs` warns (`format-sections`).
+- **An empty `Sum` returns Blank and `Min` ignores Blank**, so day-capacity arithmetic read every day
+  as a holiday, and a ratio over an empty `Sum` showed blank: `Coalesce(Sum(...), 0)`. "This function cannot be invoked within ForAll": count
+  first, then act outside the ForAll.
+- **A Dataverse Yes/No column read into a collection** can arrive as an option-set value, not a
+  Boolean: compare it as the column's choice, not with `= true`.
+
 ## 9. Performance: formulas that re-run on every render
 
 - **A per-cell `LookUp` inside a `Filter` is O(rows x lookups) on every render.** Report cells
@@ -749,6 +767,12 @@ seven at write time, and the continuation-indent fault below.
   (`<<'EOF'`). A Python edit script passed through a heredoc also lost backslashes in Power Fx
   strings; write the script to a file with a file tool, then run it. The hook also refuses two more unknown properties: `Tooltip` on a modern TextInput and
   `Self.Items` inside a modern DropDown (repeat the Items expression or use a named formula).
+
+- **Every property value is a formula.** A plain-text `AccessibleLabel: Save item` (no `=`, no
+  quotes) gave 322 compile errors; write `AccessibleLabel: ="Save item"`.
+- **Properties a control does not have break the compile**: `Rectangle@2.3.0` has no `Radius*`, and
+  the classic Button has no `AccessibleLabel` (its accessible name is `Text`; a transparent overlay
+  button carries its label in `Text` with every colour `RGBA(0,0,0,0)`).
 
 ## 12. Reading compile output
 

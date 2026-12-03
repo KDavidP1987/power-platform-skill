@@ -452,6 +452,38 @@ dataflows, Import models, reports read by Excel templates), audit it before buil
 `fabric-workspace-audit.md`. Replacing it with a medallion fed by SharePoint lists and Excel workbooks,
 and proving the new layers against the old model: `fabric-rebuild-and-parity.md`.
 
+**Measure and review checks from template builds** (each found on a known row, then fixed):
+
+- **`CALCULATE` replaces a page filter on the same column.** A share measure that set the activity
+  class inside `CALCULATE` silently replaced the page's own filter on it and read 100%. Wrap such
+  filters in `KEEPFILTERS`. A utilisation denominator takes the same status filter as its numerator.
+- **Every card on a page shares the slicer's basis**, so two cards divide to the third. Trend visuals
+  exclude open periods (a coverage threshold) and start percentage axes at 0. A rolling
+  `DATESINPERIOD` measure ignores page date filters and plots future periods unless gated on a base
+  measure. One number format per unit (no `4.02K` beside `32.00`).
+- **Report state comes from the app's stored state.** An ageing page recomputed service-level
+  breaches with a different clock rule and showed 7 where the app showed none: use the stored current
+  state and compute only history. Match a choice by its full label ("Red - off track", not "Red") or
+  by its value.
+- **Direct Lake shows a blank member row** per dimension when facts hold unmatched keys: filter blank
+  and "Not set" out of every visual (a measure ending `+ 0` lists it), and add a data-quality check
+  for orphan keys.
+- **RLS over an effective-dated hierarchy.** A week's snapshot manager can differ from the person's
+  current manager; the team-access table must carry each week's own snapshot manager, or a former
+  manager loses (or a new one gains) weeks they approved.
+- **Testing RLS.** View-as-role with invented user names returns 404: evaluate the role's filter for
+  a named viewer inside the model and record the gap. `MAX` over a boolean column is refused inside an
+  RLS filter; a filter on the security table itself blanks other roles' lookups; testing with
+  `FILTER(ALL(fact))` filters every related table, so test by filtering one column.
+- **Visual type names.** The stacked bar is `barChart` ("stackedBarChart" renders "add it to this
+  report first"). A target band without custom visuals: `lineStackedColumnComboChart` (not
+  `lineStackedColumnChart`, which asks for a custom visual) with two stacked column measures (a floor
+  in the panel colour up to the low threshold, then the band height), category axis inner padding 0,
+  `secShow` false so the lines share the axis, and value-axis start and end bound to measures. Table
+  columns: `columnWidth` by queryRef selector plus values `wordWrap` stops clipping.
+- **Captures of report pages**: one fresh headless browser per page with a hard timeout; reusing tabs
+  hung after the first page.
+
 ## 5. Power BI inside the app: embed it, and always offer the link
 
 - **Embed** with the canvas Power BI tile control: `AllowNewAPI: true`, `TileUrl` = the report's

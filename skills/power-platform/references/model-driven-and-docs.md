@@ -668,3 +668,12 @@ Dataverse. What differs:
 - **Test as the role.** Open the app in a browser profile signed in as a person who holds only the
   app's role, or impersonate with `MSCRMCallerID` for the read-back. A maker sees everything, so a
   pass as the maker proves nothing about access.
+
+- **Creating an app module by Web API needs an icon.** Without one the create fails "Attribute
+  'webresourceid' cannot be NULL"; use the platform default web resource
+  `msdyn_/Images/AppModule_Default_Icon.png`. The app's table components all report one placeholder
+  `objectid`, so verify them by count, not id.
+- **A subgrid in a two-column tab renders at half width.** Give each subgrid its own full-width
+  section and pair ordinary fields in a two-column section.
+- **Custom view names must differ from system views ignoring case.** A custom "Active orders" matched
+  the platform's "Active Orders", the builder overwrote it, and every re-plan showed updates.

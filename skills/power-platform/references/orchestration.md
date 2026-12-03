@@ -269,6 +269,21 @@ else is the agent's work.
   volume, how feedback about the skill is filed - `feedback.md` section 2) so the build then runs
   without stopping.
 
+- **A classifier block is a stop.** When an auto-mode permission classifier refuses a step (an
+  activation that could send messages, a token for another service, a delete), the agent stops that
+  step, reports the exact message, and hands the person one `!` line with the evidence. Never route
+  around it (switch a safety mode off, activate by a state PATCH, switch it back). Agent briefs say so.
+- **Gate reasons must be true.** An agent retried a refused publish with a batch reason the person had
+  never given, and the classifier denied it. When the one-publish-per-batch gate refuses, gather every
+  outstanding defect (walk failures included) into one genuine batch and hand the publish over.
+- **Schema applies run in the foreground.** A background apply stopped mid-write leaves a table
+  create in an unknown state and draws a safety flag. After any flag: pause writes, inventory the
+  solution's components by prefix, and check who modified neighbouring system items (the platform
+  updates its own service roles whenever tables are created; that is not the agent).
+- **One token per run.** Several agents calling a token helper with a cached refresh token at once
+  invalidated the cache and forced an interactive device-code sign-in. Fetch one token, pass it to
+  child processes (a token file or environment), and never call the helper concurrently.
+
 ## 6. Browser hygiene
 
 - One browser, one tab per job. The driver reuses its first tab, closes blank tabs after every
@@ -286,6 +301,13 @@ else is the agent's work.
   (`browser_tabs` close), and check the tab list before handing back.
 - Close Studio through its Back button; never leave a held co-authoring session behind.
 - At the end of a build: `tidy`, then confirm no Studio session is held and no about:blank tabs remain.
+
+- **One canvas build at a time per browser profile.** Two canvas agents on one shared profile: one
+  agent's publish attached to the other's held Studio and published an unreviewed app, then its
+  close-studio discarded the other's edits. Serialise canvas builds, or give each its own profile and
+  port. The driver now refuses a Studio whose app is not `--config`'s and holds a profile lock
+  (`browser-verification.md` sections 3 and 11), but the rule is the lead's: it never starts a second
+  canvas lane on a held profile.
 
 ## 7. The finish: one verification round, one fix batch, one confirm
 
@@ -327,3 +349,19 @@ else is the agent's work.
    hand-back while it runs, then read its result before the final message (the Stop gate holds a
    turn that ends with it still running). The reporting lane proved the refresh earlier
    (`fabric.py prove-refresh`); this run only brings the report up to the final data.
+
+**The review gate needs an independent reviewer.** The fresh read-only reviewer earned its place: in
+one build it found a HIGH defect that the builder's three passing walks had missed (a week summary
+counting every day as a gap because it filtered on a field that is always present), a sheet opening
+with options preselected and Send enabled, and a missing over-capacity warning. In another, the
+builder wrote `docs/review/findings.json` itself (honestly labelled) and published three more times,
+which defeated the gate. So:
+
+- the builder never writes `findings.json`; the reviewer does, with a `reviewer` field that is not
+  the builder. From 0.59.0 the publish gate treats a findings file without one, or written by the
+  builder, as missing (use `--unreviewed "<reason>"`, which is recorded);
+- the file is `{"reviewer": "...", "builder": "...", "findings": [...]}` (a bare array no longer
+  counts); `builder` may also come from the config's `builder` key or `CANVAS_BUILDER`;
+- walk results now default to the OS temp folder (or the config's `workDir`), and a reviewer cannot
+  read another agent's temp folder under auto mode: the lead walks with `--out docs/review/walks`
+  (or copies the results there) before the reviewer judges the write rows.

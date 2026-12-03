@@ -111,6 +111,12 @@ Az.Accounts then supplies tokens for Dataverse, Fabric and Power BI REST calls o
 the Azure CLI. (Recent Az.Accounts versions return `Token` as a `SecureString`; convert it before
 putting it in a header.)
 
+- **A token that works for Dataverse can still fail for Fabric**: "User interaction is required ...
+  rerun 'Connect-AzAccount' with additional parameter '-AuthScope https://api.fabric.microsoft.com'"
+  (MFA per resource). Check the Fabric token before building anything that needs it and hand the
+  person one `!` line with `-AuthScope`. Plan Fabric work inside the token's life (about an hour):
+  finish one deployment per sign-in.
+
 ## 3. The TDS (SQL) endpoint
 
 The Dataverse TDS endpoint (`<org>.crm.dynamics.com`, port **5558**) accepts a SqlClient connection
@@ -238,6 +244,11 @@ definitions - lets one script be both a runnable provisioner and a helper librar
 tools named like `canvas-mcp.py` cannot be imported by name: load them with
 `importlib.util.spec_from_file_location`, so there is one token helper or client, not drifting
 copies.
+
+- **Windows console encoding**: set `PYTHONIOENCODING=utf-8` before running Python that prints
+  non-ASCII, or it fails with `UnicodeEncodeError` (cp1252).
+- **Node on Windows can crash on exit** ("Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)")
+  after its requests already landed: verify writes by reading them back, not by the exit code.
 
 ## 6. Working with Claude Code on Power Platform
 

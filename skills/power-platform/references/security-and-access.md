@@ -172,6 +172,12 @@ how a roster of admins becomes enforced; a person may hold a role only through s
 - **A table a delegate or second user must read** should be organisation-owned when its rows are not
   sensitive; user-owned rows scope to their creator.
 
+- **One wrong depth fails the whole role.** `ReplacePrivilegesRole` with a Basic (User) depth on one
+  organisation-owned table failed the entire call (400 "can't have depth = Basic"); derive each
+  depth from the table's ownership before sending.
+- **A new role reads back with four SharePoint privileges** the platform adds by default. A verifier
+  comparing a role "exactly as specified" should allow-list them, not fail.
+
 ## 7. Record sharing: rows invisible to the person they address
 
 **A Basic-depth row is readable by its owner - the person who wrote it - not by whoever a lookup on it
@@ -283,6 +289,17 @@ client, and system administrators bypass app gates the same way.
 - **A downstream copy is a second boundary.** An analytics pipeline that copies tables (over the TDS
   endpoint, for example) moves restricted data into a workspace whose membership must be held to the
   same standard as the Dataverse role.
+
+- **Anonymity can be undone by a role that reads the linking table.** Hiding the person's name in the
+  app is not enough when an administrator role can read both the submission receipts (person) and the
+  anonymous drafts and join them. Review the read scope of every role on every table that links a
+  person to an anonymous record, and enforce "anonymous rows carry no person" as a blocking
+  data-quality check in the reporting layers too.
+- **Standalone apps keep people in their own table.** A lookup to `systemuser` pulls it into the
+  solution as an empty placeholder (harmless), but giving an app role write on `systemuser` (to set a
+  manager) is organisation-wide and touches existing users. Model people as an app-owned person table
+  linked optionally to `systemuser`, so sample people need no account and nothing writes to
+  `systemuser`.
 
 ## 11. SharePoint virtual tables run as the connection owner
 
