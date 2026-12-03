@@ -429,6 +429,11 @@ When several repos are worked together, keep one umbrella backlog beside the per
 files: per project, newest first, the work performed in each session and what remains, with pointers
 into the project's own tracker. It is what a new session reads to pick up multi-repo work.
 
+- **Sample data is computed by the app's formulas.** Seeded NPV and payback values disagreed with the
+  documented worked example, so every seeded case showed its stored value flagged until re-saved.
+  Generate seed-derived values from the same tested function library the app and flows use, and
+  check the seed against it in the verify script.
+
 ## 7. Issue and PR templates, and the dependency register
 
 Three issue templates have worked across projects:

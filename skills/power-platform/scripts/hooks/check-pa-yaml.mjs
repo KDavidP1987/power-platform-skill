@@ -13,7 +13,8 @@
 // pattern that is wrong in the shapes seen so far but right in others - a Yes/No read through
 // Coalesce, two queued Select() calls, a month name taken from a period's start date, a currency
 // sign in front of a value that can be blank, a With() alias in a delegated search, <> 0 in a Filter
-// over a data source (Dataverse returns the blank rows too). The hook passes
+// over a data source (Dataverse returns the blank rows too), ThisRecord in a nested record scope, a busy
+// flag set after the write, a prefilled classic DropDown allowing an empty selection. The hook passes
 // them back as context; a direct run prints WARN.
 //
 // The file ceiling is a property of the Src folder, not of a file (ceilingCheck): a direct run
@@ -140,6 +141,20 @@ export function checkPaYaml(text) {
     if (/^\s+AccessibleLabel: /.test(line) && /^(Classic\/)?Label(@|$)/.test(controlAbove(lines, i) || '')) {
       problems.push(`${n}: a classic Label has no AccessibleLabel property - "Unknown property", a compile error. ` +
         `Its Text is its accessible name; build a clickable tab or link as a Button, which takes AccessibleLabel.`);
+    }
+
+    // 11. Radius* on a classic Rectangle (Rectangle@2.3.0): "Unknown property", a compile error. A rounded
+    //     shape is a container or Fluent Text with BorderRadius*.
+    if (/^\s+Radius(TopLeft|TopRight|BottomLeft|BottomRight)?: /.test(line) && /^(Classic\/)?Rectangle(@|$)/.test(controlAbove(lines, i) || '')) {
+      problems.push(`${n}: a Rectangle has no Radius properties - "Unknown property", a compile error. Draw a rounded shape with ` +
+        `a container or Fluent Text (BorderRadius*), or drop the radius.`);
+    }
+    // 12. AccessibleLabel on a classic Button: a compile error, as on the classic Label and CheckBox. Its
+    //     Text is its accessible name; a transparent overlay button carries its name in Text with
+    //     Color, HoverColor, PressedColor and DisabledColor set to RGBA(0,0,0,0).
+    if (/^\s+AccessibleLabel: /.test(line) && /^Classic\/Button(@|$)/.test(controlAbove(lines, i) || '')) {
+      problems.push(`${n}: a classic Button has no AccessibleLabel property - a compile error. Its Text is its accessible name; ` +
+        `for a transparent overlay put the name in Text and set Color, HoverColor, PressedColor and DisabledColor to RGBA(0,0,0,0).`);
     }
 
     // Enter a block scalar: `Key: |`, `|-`, `|+`, `>`, `>-` ...
@@ -393,7 +408,106 @@ export function formulaNotes(text) {
       }
     }
   }
+  notes.push(...structureNotes(text));
   return [...new Set(notes)];
+}
+
+// Functions that open a record scope: ThisRecord inside their later arguments is THEIR row.
+const SCOPE_FN = /(^|[^A-Za-z0-9_.'])(Filter|LookUp|ForAll|AddColumns|Sum|Average|Min|Max|CountIf|Sort|RemoveIf|UpdateIf|Concat|Distinct)\s*\(/g;
+// ThisRecord inside a record-scope call nested in the condition of another one, the outer having no As
+// alias. ThisRecord is always the INNERMOST row: Filter(colOrders, LookUp(colLines, ThisRecord.id = ...))
+// reads the line's id, not the order's, so the filter silently matched nothing (measured twice; the fix
+// was an As alias on the outer table). Returns the positions in codeOf(src).
+export function nestedThisRecord(src) {
+  const code = codeOf(src);
+  const calls = [];
+  for (const m of code.matchAll(SCOPE_FN)) {
+    const start = m.index + m[1].length;
+    const open = code.indexOf('(', start);
+    const close = closeOf(code, open);
+    if (close < 0) continue;
+    const first = splitTop(code.slice(open + 1, close), ',')[0];
+    calls.push({ fn: m[2], start, bodyFrom: open + 1 + first.length, close, alias: /\bAs\s+[A-Za-z_]\w*\s*$/.test(first) });
+  }
+  const hits = [];
+  for (const inner of calls) {
+    const outer = calls.find((o) => o !== inner && o.bodyFrom < inner.start && inner.close < o.close && !o.alias);
+    if (!outer) continue;
+    const at = code.slice(inner.bodyFrom, inner.close).search(/\bThisRecord\b/);
+    if (at >= 0) hits.push({ at: inner.bodyFrom + at, inner: inner.fn, outer: outer.fn });
+  }
+  return { code, hits };
+}
+
+const BUSY_VAR = /busy|saving|submitting|sending|working|inflight|processing/i;
+const WRITE_CALL = /(^|[^A-Za-z0-9_.'])(Patch|SubmitForm|Collect|Remove|Select)\s*\(/;
+// The statement index that first sets a busy-like flag to true, or -1.
+function busyAt(statements) {
+  return statements.findIndex((st) => new RegExp(`(Set\\s*\\(\\s*\\w*(${BUSY_VAR.source})\\w*\\s*,\\s*true\\b|UpdateContext\\s*\\(\\s*\\{[^}]*\\w*(${BUSY_VAR.source})\\w*\\s*:\\s*true\\b)`, 'i').test(st));
+}
+
+// Notes that need the control a formula belongs to: busy guards, prefilled classic dropdowns, and
+// ThisRecord in a nested record scope.
+export function structureNotes(text) {
+  const lines = text.split(/\r?\n/);
+  const notes = [];
+  // Controls: the list item that names them, their type, and their property formulas.
+  const controls = [];
+  lines.forEach((l, i) => {
+    const s = l.match(/^\s*- ([^:#'"\s][^:#'"]*?|'[^']+'|"[^"]+"):\s*$/);
+    if (s) controls.push({ name: s[1].replace(/^['"]|['"]$/g, ''), line: i + 1, type: '', props: {} });
+    const t = l.match(/^\s+Control: ([\w/@.]+)/);
+    if (t && controls.length) controls[controls.length - 1].type = t[1];
+  });
+  const ownerOf = (line) => { let c = null; for (const k of controls) { if (k.line < line) c = k; else break; } return c; };
+  for (const f of propertyFormulas(lines)) {
+    const c = ownerOf(f.line);
+    if (c) c.props[f.key] = f;
+    // ThisRecord in a nested record scope.
+    const { code, hits } = nestedThisRecord(f.src);
+    if (hits.length) {
+      notes.push(`${lineAt(f, code, hits[0].at)}: ${f.key} uses ThisRecord inside ${hits[0].inner}() nested in ${hits[0].outer}(): ThisRecord is the ` +
+        `INNER row, never the outer one, so a match meant for the outer row silently finds nothing. Alias the outer table ` +
+        `(${hits[0].outer}(colOuter As o, ... o.id ...)) and compute an inner query on another table first in With().`);
+    }
+  }
+  const byName = new Map(controls.map((c) => [c.name, c]));
+  for (const c of controls) {
+    // A busy guard set after the write: the button stays enabled while the save runs, and a double tap
+    // wrote two rows. Set it first (and for Select(hidden), in the VISIBLE button: each tap queues its own
+    // Select, so a flag the hidden button sets and clears never sees the second tap).
+    const on = c.props.OnSelect;
+    if (on) {
+      const st = splitTop(codeOf(on.src).replace(/^\s*=/, ''), ';');
+      const w = st.findIndex((x) => WRITE_CALL.test(x));
+      const b = busyAt(st);
+      if (w >= 0 && b > w) {
+        notes.push(`${on.line}: ${c.name}.OnSelect sets its busy flag after ${st[w].trim().match(/\w+/)[0]}(): a double tap starts the write twice ` +
+          `(two rows) before the flag disables the button. Set the flag first, then write, then clear it.`);
+      }
+      for (const sel of st.join(';').matchAll(/(^|[^A-Za-z0-9_.'])Select\s*\(\s*([A-Za-z_]\w*)\s*\)/g)) {
+        const target = byName.get(sel[2]);
+        const tOn = target && target.props.OnSelect;
+        if (!tOn || b >= 0) continue;
+        const tst = splitTop(codeOf(tOn.src).replace(/^\s*=/, ''), ';');
+        if (busyAt(tst) >= 0 && tst.some((x) => WRITE_CALL.test(x))) {
+          notes.push(`${on.line}: ${c.name}.OnSelect runs Select(${sel[2]}), whose OnSelect sets the busy flag itself: each tap queues its own Select, ` +
+            `so the first run sets and clears the flag before the second starts and a true double click writes twice. Set the flag in ` +
+            `${c.name} before Select(${sel[2]}), and let ${sel[2]} run only while it is set (it clears it at the end).`);
+        }
+      }
+    }
+    // A prefilled classic DropDown that allows an empty selection: choosing the value already shown
+    // CLEARS it, which blanked required answers on a form prefilled from the last period.
+    if (/^(Classic\/)?DropDown(@|$)/.test(c.type) && c.props.AllowEmptySelection && /^\s*=\s*true\s*$/i.test(codeOf(c.props.AllowEmptySelection.src))) {
+      const d = c.props.Default && codeOf(c.props.Default.src).replace(/^\s*=\s*/, '').trim();
+      if (d && !/^(Blank\(\)|""|)$/.test(d)) {
+        notes.push(`${c.props.AllowEmptySelection.line}: ${c.name} is prefilled (Default) and allows an empty selection: re-choosing the value already ` +
+          `shown clears it, and a required answer goes blank. For a prefilled required dropdown set AllowEmptySelection: =false with an explicit fallback Default.`);
+      }
+    }
+  }
+  return notes;
 }
 
 // --fix for rule 1: a single-line formula holding ": " becomes a block scalar. Lossless: the value
@@ -459,6 +573,15 @@ function selftest() {
     '            Items: =["All years", "2026"]',
     '            DefaultSelectedItems: |-',
     '              =[First(Self.Items).Value]',
+    '      - recChip:',
+    '          Control: Rectangle@2.3.0',
+    '          Properties:',
+    '            RadiusTopLeft: =8',
+    '      - btnOverlay:',
+    '          Control: Classic/Button',
+    '          Properties:',
+    '            Text: ="Open order"',
+    '            AccessibleLabel: ="Open order"',
     '  Orders:',
     '    Properties:',
     '      OnVisible: |-',
@@ -519,6 +642,15 @@ function selftest() {
     '          Properties:',
     '            AccessibleLabel: ="Open orders"',
     '            OnSelect: =If(gblOrdersOn, Navigate(Orders, ScreenTransition.None))',
+    '      - btnOverlay:',
+    '          Control: Classic/Button',
+    '          Properties:',
+    '            Text: ="Open order"',
+    '            Color: =RGBA(0,0,0,0)',
+    '      - recChip:',
+    '          Control: Rectangle',
+    '          Properties:',
+    '            Fill: =clrChip',
     '  Orders:',
     '    Properties:',
     '      OnVisible: |-',
@@ -530,7 +662,7 @@ function selftest() {
   const pg = checkPaYaml(good);
   const want = ['colon-space', 'starts a YAML comment', 'not a Power Fx comment', 'Tooltip', 'indented', 'classic Label has no AccessibleLabel',
     'with = 0', 'with <> 0', 'duplicate key "AccessibleLabel"', 'Visible: true has no leading', 'OnSelect\'s formula does not start',
-    'modern TextInput has no Tooltip', 'reads Self.Items', 'OnVisible calls Navigate()'];
+    'modern TextInput has no Tooltip', 'reads Self.Items', 'OnVisible calls Navigate()', 'Rectangle has no Radius', 'classic Button has no AccessibleLabel'];
   const missing = want.filter((w) => !pb.some((p) => p.includes(w)));
   // Same key under different controls, and a control named like a property, are not duplicates.
   if (pb.filter((p) => p.includes('duplicate key')).length !== 1) missing.push('exactly one duplicate key');
@@ -578,6 +710,35 @@ function selftest() {
     "            Default: =Coalesce(ThisItem.'Completes A Timesheet', false)",
     '            HintText: =CountRows(Filter(colLines, Actuals <> 0))',
   ].join('\n');
+  // Structure notes: ThisRecord in a nested scope, a busy flag set after the write, a busy flag only in the
+  // hidden button reached by Select(), a prefilled dropdown that allows an empty selection.
+  const sHead = ['Screens:', '  Orders:', '    Children:'];
+  const structBad = [...sHead,
+    '      - btnSave:', '          Control: Button', '          Properties:',
+    '            OnSelect: |-', '              =Patch(Orders, Defaults(Orders), {Title: txtTitle.Value});', '              Set(locSaving, true);', '              Set(locSaving, false)',
+    '      - btnSend:', '          Control: Button', '          Properties:', '            OnSelect: =Select(btnSendRun)',
+    '      - btnSendRun:', '          Control: Button', '          Properties:', '            Visible: =false',
+    '            OnSelect: |-', '              =UpdateContext({locBusy: true});', '              Patch(Requests, Defaults(Requests), {Title: "x"});', '              UpdateContext({locBusy: false})',
+    '      - ddRating:', '          Control: Classic/DropDown', '          Properties:', '            Items: =["Low", "High"]', '            AllowEmptySelection: =true', '            Default: =gblLast.Rating',
+    '      - lblLines:', '          Control: Label', '          Properties:',
+    '            Text: =CountRows(Filter(colOrders, !IsBlank(LookUp(colLines, OrderId = ThisRecord.id))))',
+  ].join('\n');
+  const structGood = [...sHead,
+    '      - btnSave:', '          Control: Button', '          Properties:',
+    '            OnSelect: |-', '              =Set(locSaving, true);', '              Patch(Orders, Defaults(Orders), {Title: txtTitle.Value});', '              Set(locSaving, false)',
+    '      - btnSend:', '          Control: Button', '          Properties:', '            OnSelect: |-', '              =UpdateContext({locBusy: true});', '              Select(btnSendRun)',
+    '      - btnSendRun:', '          Control: Button', '          Properties:', '            Visible: =false',
+    '            OnSelect: |-', '              =If(locBusy, Patch(Requests, Defaults(Requests), {Title: "x"}));', '              UpdateContext({locBusy: false})',
+    '      - ddRating:', '          Control: Classic/DropDown', '          Properties:', '            Items: =["Low", "High"]', '            AllowEmptySelection: =false', '            Default: =Coalesce(gblLast.Rating, "Low")',
+    '      - ddFilter:', '          Control: Classic/DropDown', '          Properties:', '            Items: =["Low", "High"]', '            AllowEmptySelection: =true', '            Default: =Blank()',
+    '      - lblLines:', '          Control: Label', '          Properties:',
+    '            Text: =CountRows(Filter(colOrders As o, !IsBlank(LookUp(colLines, OrderId = o.id))))',
+    '            Tooltip: =Concat(Filter(colLines, ThisRecord.Qty > 0), Title, ", ")',
+  ].join('\n');
+  const sb = structureNotes(structBad), sg = structureNotes(structGood);
+  const structOk = sb.length === 4 && ['nested in Filter()', 'busy flag after Patch()', 'Select(btnSendRun), whose OnSelect', 'allows an empty selection']
+    .every((w) => sb.some((x) => x.includes(w))) && sg.length === 0;
+  if (!structOk) missing.push(`structure notes: ${sb.length} on bad (want 4), ${sg.length} on good (want 0):\n  ${[...sb, ...sg].join('\n  ')}`);
   const nb = formulaNotes(noteBad), ng = formulaNotes(noteGood);
   const notesOk = nb.length === 7 && ['through Coalesce', 'Select()', 'names a month', 'before Text(Sum', 'MoneyShort()', 'With() alias', 'Actuals <> 0']
     .every((w) => nb.some((x) => x.includes(w))) && ng.length === 0;
@@ -616,7 +777,7 @@ function selftest() {
   const directOk = at50.status === 0 && (at50.stdout.match(/^WARN .*ceiling/gm) || []).length === 1 && !/^FAIL/m.test(at50.stdout)
     && at51.status === 1 && (at51.stdout.match(/^FAIL .*ceiling/gm) || []).length === 1 && /0 with faults/.test(at51.stdout);
   const ok = missing.length === 0 && pg.length === 0 && pluginOk && notesOk && fixOk && noteHookOk && ceilingOk && directOk;
-  console.log(ok ? `selftest ok: bad fixture -> ${pb.length} findings, good fixture -> 0, notes 7 on bad and 0 on good, ceiling once per folder (fail above, warn at), --fix converts and skips " #", ` +
+  console.log(ok ? `selftest ok: bad fixture -> ${pb.length} findings, good fixture -> 0, notes 7 on bad and 0 on good, structure notes 4 on bad and 0 on good (nested ThisRecord, busy flag after the write, busy flag only in the Select target, prefilled dropdown allowing empty), ceiling once per folder (fail above, warn at), --fix converts and skips " #", ` +
                    `plugin mode runs without a harness or beside a project's own hook and stands down only for its harness copy, notes do not block the hook`
                  : `selftest FAILED: missing [${missing.join(', ')}] on bad; ${pg.length} false finding(s) on good:\n  ${pg.join('\n  ')}` +
                    (notesOk ? '' : `\n  notes: ${nb.length} on bad (want 7), ${ng.length} on good (want 0):\n  ${[...nb, ...ng].join('\n  ')}`) +

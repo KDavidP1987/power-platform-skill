@@ -616,10 +616,35 @@ export function shellScreenWrite(cmd) {
   }
   return SHELL_WRITE_CMD.test(cmd) ? screenPathIn(cmd) : null;
 }
+// The WHOLE path token around Src/, not only the Src/<name>.pa.yaml tail: a tail resolved against the
+// session root never finds the app repo's DESIGN.md when the session runs from an umbrella folder
+// (measured: a fix batch blocked twice although both design files existed). A quoted path may hold spaces.
 export function screenPathIn(text) {
-  const m = String(text || '').match(SCREEN_RE);
+  const t = String(text || '');
+  const m = t.match(SCREEN_RE);
   if (!m || IGNORED_SEG.test(m[0])) return null;
-  return /^app$/i.test(m[2]) ? null : m[0].replace(/^[\\/]/, '');
+  if (/^app$/i.test(m[2])) return null;
+  const before = t.slice(0, m.index);
+  let start = -1;
+  for (const q of ['"', "'"]) {
+    if ((before.split(q).length - 1) % 2 === 1) start = Math.max(start, before.lastIndexOf(q) + 1);
+  }
+  if (start < 0) start = Math.max(...[...' \t\n=>(|;&,'].map((c) => before.lastIndexOf(c))) + 1;
+  const tok = (t.slice(start, m.index) + m[0]).trim();
+  return tok.replace(/^[\\/](?=Src[\\/])/i, '');
+}
+// A shell path as the hook's platform reads it: ~ is the home folder, and Git Bash's /c/... is C:/....
+export function nativePath(p, platform = process.platform) {
+  let s = String(p || '').trim();
+  if (/^~(?=$|[\\/])/.test(s)) s = os.homedir() + s.slice(1);
+  if (platform === 'win32') s = s.replace(/^\/([a-zA-Z])(?=\/|$)/, '$1:');
+  return s;
+}
+// The folder a shell command writes from: a leading `cd <dir> &&` (or Set-Location / Push-Location / pushd).
+export function shellBaseDir(cmd, root) {
+  const m = String(cmd || '').match(/^\s*(?:cd|Set-Location|Push-Location|sl|pushd)\s+(?:-Path\s+)?(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))\s*(?:&&|;|\n)/i);
+  if (!m) return root;
+  return path.resolve(root, nativePath(m[1] || m[2] || m[3]));
 }
 function ancestors(p) {
   const out = [];
@@ -667,7 +692,7 @@ export function evaluatePre(root, input = {}, env = process.env) {
   // A. screens before design
   const screen = isFile ? screenPathIn(ti.file_path) : shellScreenWrite(cmd);
   if (screen) {
-    const target = isFile ? path.resolve(root, ti.file_path) : path.resolve(root, screen);
+    const target = isFile ? path.resolve(root, nativePath(ti.file_path)) : path.resolve(shellBaseDir(cmd, root), nativePath(screen));
     const r = designReady([...new Set([...ancestors(path.dirname(target)), root])]);
     const isNewApp = screenCount(path.dirname(target)) <= NEW_APP_MAX_SCREENS;
     if (isNewApp && (!r.design || !r.proto)) {
@@ -913,6 +938,23 @@ function selftest() {
     check('A: App.pa.yaml is allowed', pre('Write', { file_path: path.join(tmp, 'canvas/app/Src/App.pa.yaml') }), silent);
     check('A: _EditorState is allowed', pre('Edit', { file_path: path.join(tmp, 'canvas/app/Src/_EditorState/Loans.pa.yaml') }), silent);
     check('A: shell write to a screen is denied', pre('PowerShell', { command: 'Set-Content canvas\\app\\Src\\Loans.pa.yaml -Value $y' }), denies('design comes before screens'));
+    {
+      // Umbrella session root: the app repo (with its design files) is a subfolder, and the shell names
+      // the screen by a longer path, a quoted path with spaces, or after a leading cd. Measured false
+      // positive: only the Src/<name>.pa.yaml tail was resolved, against the umbrella, so DESIGN.md was never found.
+      const umb = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-gate-umb-'));
+      const uput = (rel) => put(rel, 'x', umb);
+      uput('apps repo/DESIGN.md'); uput('apps repo/design/prototype.html'); uput('apps repo/canvas/app/Src/Screen1.pa.yaml');
+      uput('bare/canvas/app/Src/Screen1.pa.yaml');
+      const upre = (tool, command) => evaluatePre(umb, { tool_name: tool, tool_input: { command } }, env);
+      const abs = path.join(umb, 'apps repo', 'canvas', 'app', 'Src', 'Loans.pa.yaml');
+      check('A umbrella: quoted absolute path with spaces finds the repo design', upre('PowerShell', `Set-Content "${abs}" -Value $y`), silent);
+      check('A umbrella: a leading cd is the base', upre('Bash', 'cd "apps repo" && cp /tmp/x canvas/app/Src/Loans.pa.yaml'), silent);
+      check('A umbrella: a relative path below the root resolves into its repo', upre('Bash', 'cp /tmp/x bare/canvas/app/Src/Loans.pa.yaml'), denies('design comes before screens'));
+      check('A umbrella: the whole token is kept', screenPathIn(`cp a "${abs}"`), (g) => g === abs);
+      check('A umbrella: Git Bash drive paths read natively on Windows', nativePath('/c/Users/x', 'win32'), (g) => g === 'c:/Users/x');
+      fs.rmSync(umb, { recursive: true, force: true });
+    }
     check('A: shell redirect to a screen is denied', pre('Bash', { command: 'echo x > canvas/app/Src/Loans.pa.yaml' }), denies('design comes before screens'));
     check('A: the live false positive (glob read, stderr redirect) is allowed', pre('Bash', { command: 'find . -type f | head -50 && cat canvas/TestApp/Src/*.pa.yaml 2>/dev/null; cat canvas/theme.json' }), silent);
     check('A: a read then a write elsewhere is allowed', pre('Bash', { command: 'cat canvas/app/Src/Loans.pa.yaml > /tmp/copy.txt' }), silent);
@@ -1237,7 +1279,7 @@ function selftest() {
   if (fails.length) { console.log('selftest FAILED:\n  ' + fails.join('\n  ')); process.exit(1); }
   console.log(`selftest ok: ${CASES} plugin-gate cases (Stop: unrelated silent, design missing, three blocks per session then a note, per-session count, ` +
     'no-id fallback, harness present, two opt-outs, designed, shipped without critique/review, complete, dod opt-in, background shell pending and done, unattended question, attended question, unattended hand-back, unattended flag, sidechain, run-check cap, run checks with harness, token to ' +
-    'lakehouse, token file over REST, non-token write, report-only; Scope: R1 silent outside, R1 inside, Dataverse/model-driven silent, solution is a project, Fabric no design rule, Fabric token rule, canvas no floor, no-floor state, labelled messages, harness stands aside, harness same rules; C: no flows, no lint, partial lint, lint errors, clean lint, stale lint, other pac; Pages: dot folder ignored, bare site, critique floor and review topics, full pass, stated reason, unjudged score, budget folder; R3: silent, write without check, stale check, clean after write, drift, as a run check, seed found, no seed asks for test rows, no seed listed; Session (0.27.1): docs/data session silent, screen write, push, no transcript, design/DESIGN.md + established app, site records beside it, profile only when touched, umbrella nested repo, project finds its site, TaskStop, [killed] output, live holder; PostToolUse: Read ignored, 39 silent, 40th note, next after 40, 45-minute mark once, no repeat, jump past marks, design cap silent, design cap once, design note once only, design cap stops at the prototype, outside a build; PreToolUse: screen write before design by file, cmdlet and redirect, glob read with a stderr redirect, read to elsewhere, established app, ' +
+    'lakehouse, token file over REST, non-token write, report-only; Scope: R1 silent outside, R1 inside, Dataverse/model-driven silent, solution is a project, Fabric no design rule, Fabric token rule, canvas no floor, no-floor state, labelled messages, harness stands aside, harness same rules; C: no flows, no lint, partial lint, lint errors, clean lint, stale lint, other pac; Pages: dot folder ignored, bare site, critique floor and review topics, full pass, stated reason, unjudged score, budget folder; R3: silent, write without check, stale check, clean after write, drift, as a run check, seed found, no seed asks for test rows, no seed listed; Session (0.27.1): docs/data session silent, screen write, push, no transcript, design/DESIGN.md + established app, site records beside it, profile only when touched, umbrella nested repo, project finds its site, TaskStop, [killed] output, live holder; PostToolUse: Read ignored, 39 silent, 40th note, next after 40, 45-minute mark once, no repeat, jump past marks, design cap silent, design cap once, design note once only, design cap stops at the prototype, outside a build; PreToolUse: screen write before design by file, cmdlet and redirect, umbrella root (quoted path with spaces, leading cd, relative), glob read with a stderr redirect, read to elsewhere, established app, ' +
     'App.pa.yaml, _EditorState, shell read, other tools, prototype missing, designed, deploy-tables with and without --plan, bare template, ' +
     'filled contract, dod plan, opt-out, unrelated write)');
   process.exit(0);

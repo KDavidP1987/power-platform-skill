@@ -47,7 +47,8 @@
 // 9. FORMAT STRINGS. Two Text() format masks render wrong in the player and pass every compile:
 //    a "%" in the mask does not multiply by 100 as Excel's does (Text(0.494, "0.0%") shows "0.5%",
 //    seen in three apps), and a decimal part of only "#" keeps the separator on a whole number
-//    (Text(110, "0.##") shows "110."). Checked in every file, App.pa.yaml included (a formatting
+//    (Text(110, "0.##") shows "110."). A warning for Excel's "pos;neg;zero" sections (format-sections),
+//    which Power Fx does not have. Checked in every file, App.pa.yaml included (a formatting
 //    function in App.Formulas is where one mask reaches every screen).
 //
 // Exit: 0 clean, 1 findings, 2 nothing examined (no files, no data-bound text control, or none of the
@@ -703,6 +704,9 @@ export function maskFaults(mask) {
   const faults = [];
   if (body.includes('%')) faults.push('percent');
   if (body.split(';').some((sec) => /[0#]\.#/.test(sec) && !/[0#]\.0/.test(sec))) faults.push('dangling-decimal');
+  // Excel's "positive;negative;zero" sections: Power Fx has no format sections, so the mask is not read
+  // as Excel would read it (a warning: test the rendered value in the player).
+  if (/[0#][^;]*;/.test(body)) faults.push('sections');
   return faults;
 }
 export function formatStringFindings(text, file) {
@@ -710,6 +714,11 @@ export function formatStringFindings(text, file) {
   for (const { mask, at } of textMasks(String(text || ''))) {
     const line = String(text).slice(0, at).split('\n').length;
     for (const fault of maskFaults(mask)) {
+      if (fault === 'sections') {
+        findings.push({ level: 'warn', code: 'format-sections', file, line, msg: `Text(..., "${mask}"): Excel's positive;negative;zero sections are not a Power Fx ` +
+          `format feature. Choose the mask in the formula instead: If(x < 0, "(" & Text(Abs(x), "#,##0") & ")", Text(x, "#,##0")).` });
+        continue;
+      }
       findings.push(fault === 'percent'
         ? { level: 'error', code: 'percent-format', file, line, msg: `Text(..., "${mask}"): a % in a Power Fx format string does not multiply by 100 as Excel's does - 0.494 shows "0.5%". ` +
             `Scale it yourself: Text(x * 100, "0.0") & "%" (and if x is already a percentage, still move the % out: Text(x, "0") & "%").` }
@@ -947,6 +956,13 @@ export function analyse(files, { schema = null, screenWidth = 1366, screenHeight
     stats.nameChecked++;
     if (labelOf(c)) continue;
     stats.unnamed++;
+    // A classic Button has no AccessibleLabel (a compile error, check-pa-yaml rule 12): its Text is its name.
+    if (/^Classic\/Button(@|$)/i.test(c.control)) {
+      findings.push({ level: 'error', code: 'no-accessible-name', file: c.file, line: c.line, control: c.name,
+        msg: `${c.name} is a classic Button with no text: a screen reader announces it with no name, and a classic Button takes no AccessibleLabel. ` +
+          `Put its name in Text; for a transparent overlay set Color, HoverColor, PressedColor and DisabledColor to RGBA(0,0,0,0).` });
+      continue;
+    }
     findings.push({ level: 'error', code: 'no-accessible-name', file: c.file, line: c.props.AccessibleLabel?.line || c.line, control: c.name,
       msg: `${c.name} is ${why} and has no AccessibleLabel${c.props.AccessibleLabel ? ' (it is empty)' : ''}: a screen reader announces it with no name. ` +
         `Set AccessibleLabel to what it does or asks for ("Search requests", "Close", "Due date").` +
@@ -1211,6 +1227,9 @@ export function vacuity(stats) {
 //   number-input-entry        warn   an editable modern NumberInput: a button clicked straight after typing
 //                                    reads the previous Value (only Tab or Enter commits it)
 //   same-colour-branches      warn   an If/Switch choosing between colour tokens that hold one value
+//   gallery-padding-clips     error  Height = N x TemplateSize with TemplatePadding > 0: padding sits above,
+//                                    between and below the rows, so the last row is cut (2 rows of 56 with
+//                                    padding 4 need 124, not 112)
 const MODERN_TEXT_INPUT = /^(TextInput|ModernTextInput)(@|$)/i;
 const MODERN_DROPDOWN = /^(DropDown|Dropdown|ModernDropdown)(@|$)/;
 const NUMBER_INPUT = /^(NumberInput|ModernNumberInput)(@|$)/i;
@@ -1235,6 +1254,18 @@ export function controlTrapFindings(all, cmap = new Map()) {
       push('warn', 'number-input-entry', c, 'Default', `${c.name}: a modern NumberInput is not safe for data entry - a button clicked straight after typing reads the ` +
         `previous .Value (only Tab or Enter commits it), so a Save wrote the old number and reported success. Use a classic TextInput with ` +
         `Format: =TextFormat.Number and read Value(${c.name}.Text) (canvas-controls-and-patterns.md, section 3).`);
+    }
+    // Only literal numbers, and only a Height that is an exact multiple of the row: a list sized for N
+    // whole rows. A scrolling list of any other height is a choice, not a fault.
+    const lit = (k) => { const m = pv(c, k).match(/^=?\s*(\d+(?:\.\d+)?)\s*$/); return m ? Number(m[1]) : null; };
+    if (/^Gallery/i.test(c.control)) {
+      const H = lit('Height'), T = lit('TemplateSize'), P = lit('TemplatePadding');
+      if (H && T && P && H % T === 0 && H / T <= 12) {
+        const rows = H / T, need = rows * T + (rows + 1) * P;
+        push('error', 'gallery-padding-clips', c, 'Height', `gallery ${c.name} is ${H} high for ${rows} row${rows === 1 ? '' : 's'} of ${T}, but TemplatePadding ${P} is added above, ` +
+          `between and below the rows: ${rows} whole row${rows === 1 ? '' : 's'} need ${need} (rows x TemplateSize + (rows + 1) x TemplatePadding), or the last row is cut. ` +
+          `Set Height: =${need}, or TemplatePadding: =0 (canvas-layout.md).`);
+      }
     }
     if (/^Gallery/i.test(c.control) && pv(c, 'OnSelect') && !/^=?\s*false\s*$/i.test(pv(c, 'OnSelect'))) {
       const dead = [];
@@ -1566,6 +1597,8 @@ function selftest() {
   expect('name: decorative image', free([['imgBand', 'Image', { ...box, AccessibleLabel: '=""' }]]), []);
   expect('name: button named by its text', free([['btnSave', 'Button', { ...box, Text: '="Save"', OnSelect: '=Set(x, 1)' }]]), []);
   expect('name: button with no text', free([['btnGo', 'Button', { ...box, Text: '=""', OnSelect: '=Set(x, 1)' }]]), ['no-accessible-name']);
+  expect('name: classic button with no text', free([['btnOverlay', 'Classic/Button', { ...box, Text: '=""', OnSelect: '=Set(x, 1)' }]]), ['no-accessible-name']);
+  expect('name: classic button named by its text', free([['btnOverlay', 'Classic/Button', { ...box, Text: '="Open order"', OnSelect: '=Set(x, 1)' }]]), []);
   expect('name: hidden input', free([['txtOld', 'TextInput', { ...box, Visible: '=false' }]]), []);
   expect('name: label that does not contain the caption', free([['btnAdd', 'Button', { ...box, Text: '="Add manual actual"', AccessibleLabel: '="Record a cost"', OnSelect: '=Set(x, 1)' }]]), ['label-not-in-name']);
   expect('name: label that starts with the caption', free([['btnAdd', 'Button', { ...box, Text: '="Add manual actual"', AccessibleLabel: '="Add manual actual - opens the cost form"', OnSelect: '=Set(x, 1)' }]]), []);
@@ -1656,6 +1689,9 @@ function selftest() {
     ['=Text(x, gblMask)', []],
     ['="Done: 50%" & Text(x, "#,##0")', []],
     ['=Concatenate(lbl.Text, Text(Sum(t, If(a, 1, 0)), "0.##"))', ['dangling-decimal-format']],
+    ['=Text(x, "#,##0;(#,##0)")', ['format-sections']],
+    ['=Text(x, "[$-en-US]#,##0.00;-#,##0.00;0")', ['format-sections']],
+    ['=Text(Now(), "hh:mm;ss")', []],
   ];
   for (const [src, want] of fmtCases) {
     const got = formatStringFindings(src, 'f.pa.yaml').map((f) => f.code).sort();
@@ -1682,7 +1718,15 @@ function selftest() {
     const got = [...new Set(r.findings.filter((f) => TRAP_CODES.has(f.code)).map((f) => f.code))].sort();
     if (JSON.stringify(got) !== JSON.stringify([...want].sort())) fails.push(`trap ${name}: expected [${want.join(', ')}], got [${got.join(', ')}]`);
   };
-  const TRAP_CODES = new Set(['textmode-on-modern-input', 'dropdown-forall-items', 'row-click-lost', 'number-input-entry', 'same-colour-branches', 'checkbox-mirror-reset']);
+  const TRAP_CODES = new Set(['textmode-on-modern-input', 'dropdown-forall-items', 'row-click-lost', 'number-input-entry', 'same-colour-branches', 'checkbox-mirror-reset', 'gallery-padding-clips']);
+  {
+    const gal = (h, t, p) => [['galChips', 'Gallery', { ...box, Items: '=colChips', Height: '=' + h, TemplateSize: '=' + t, ...(p === null ? {} : { TemplatePadding: '=' + p }) }]];
+    trap('gallery of 2 rows of 56 with padding 4 at 112', gal(112, 56, 4), ['gallery-padding-clips']);
+    trap('gallery of 2 rows of 56 with padding 4 at 124', gal(124, 56, 4), []);
+    trap('gallery of 2 rows of 56 with padding 0 at 112', gal(112, 56, 0), []);
+    trap('gallery of 2 rows of 56 with no padding set', gal(112, 56, null), []);
+    trap('scrolling gallery not sized in whole rows', gal(400, 56, 4), []);
+  }
   {
     const ack = { ...box, Text: '="I understand"', AccessibleLabel: '="I understand"', OnCheck: '=UpdateContext({locAck: true})', OnUncheck: '=UpdateContext({locAck: false})' };
     const btn = (onSelect) => ({ ...box, Text: '="Delete"', AccessibleLabel: '="Delete"', DisplayMode: '=If(locAck, DisplayMode.Edit, DisplayMode.Disabled)', OnSelect: onSelect });
@@ -1726,7 +1770,7 @@ function selftest() {
   try { parseFx(`="It""s " & ThisItem.'Due Date' & Text(Now(), "yyyy") // note\n`); parseFx('=Set(a, 1); Set(b, 2)'); } catch (e) { fails.push('parser: ' + e.message); }
   const diffNote = diffModeSelftest(fails);
   const ok = fails.length === 0;
-  console.log(ok ? `selftest ok: ${CASES.length} gallery cases, flexible-height, detail-pane, no-theme, floor, per-table, Selected, With, collection, 4 list, 12 name, 15 contrast, 6 literal-fit, 2 vertical-fit, 5 build-stamp, 4 phone-width, ${fmtCases.length + 1} format-string, comment-before-layout, vacuity, per-file floor and control-trap cases decided as expected; ${diffNote}`
+  console.log(ok ? `selftest ok: ${CASES.length} gallery cases, flexible-height, detail-pane, no-theme, floor, per-table, Selected, With, collection, 4 list, 14 name, 15 contrast, 6 literal-fit, 2 vertical-fit, 5 build-stamp, 4 phone-width, ${fmtCases.length + 1} format-string, comment-before-layout, vacuity, per-file floor and control-trap cases decided as expected; ${diffNote}`
                  : `selftest FAILED:\n  ${fails.join('\n  ')}`);
   process.exit(ok ? 0 : 1);
 }

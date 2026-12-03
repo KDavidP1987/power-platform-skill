@@ -11,6 +11,68 @@ The skill's own version is `metadata.version` in `skills/power-platform/SKILL.md
 
 ## [Unreleased]
 
+## [0.59.0] - 2026-12-03
+
+Lessons from six template builds (canvas, code apps, flows, Dataverse schema, Fabric and Power BI),
+turned into checks where the fault is detectable.
+
+**Scripts**
+
+- `scripts/hooks/plugin-gate.mjs` order gate A: a shell command's screen path is the whole path token
+  (quoted paths with spaces, `~` and Git Bash drive paths) resolved from a leading `cd`, not only the
+  `Src/<name>.pa.yaml` tail against the session root. From an umbrella folder the app repo's
+  `DESIGN.md` was never found and the gate denied a fix batch twice. Five self-test cases.
+- `canvas-browser.mjs`: `save`, `dirty`, `publish`, `close-studio` and the Studio edit commands refuse
+  (exit 14) when the held Studio is another app than `--config`'s, and publishes are counted per app
+  id (one agent had published another agent's app). A lock file per browser profile (exit 5;
+  "Opening in existing browser session" is a hard stop). The review gate needs `findings.json` with a
+  `reviewer` who is not the builder. `play` and `walk` hide the host bar (`hidenavbar=true`,
+  `--show-navbar`). A walk fails on a player error banner. Captures default to the OS temp folder or
+  `workDir`. `close-studio` matches Back exactly and Leave only in Studio's dialog. `insert-gallery`
+  waits out "Please wait", asserts the screen, polls 30 s. The empty Data pane counts. New
+  `create --resume`, `--lock-wait`, `--playwright <dir>`, walk step `absentButton`. 28 self-test cases.
+- `lint-flows.mjs`: errors `createarray-empty`, `duplicate-action-name` (also across Switch cases),
+  `variable-init-nested`, `recurrence-schedule-frequency`, `empty-on-choice` (with `--choices`); list
+  options take a file or `a,b`.
+- `deploy-flows.py`: children deploy before their callers (`"workflowReferenceName": "flow:<name>"`),
+  an empty reference or a cycle is refused; a flow that was On is turned back on after a definition
+  update. `run-flow.py`: the refusal of a stopped flow states the on, run once, off procedure, and
+  instant or child flows are pointed to a harness flow kept Off.
+- `check-canvas-format.mjs`: error `gallery-padding-clips` (height for n rows is
+  `n*TemplateSize + (n+1)*TemplatePadding`), warning `format-sections`. `check-pa-yaml.mjs`: fails
+  `Radius*` on a Rectangle and `AccessibleLabel` on a classic Button; notes an outer-row `ThisRecord`
+  in a nested scope, a busy flag set after the write (or only in the hidden button), and a prefilled
+  dropdown with `AllowEmptySelection`.
+- `canvas-mcp.py hold` releases only on a save proof newer than the push, and retries a failed
+  floating server on the newest cached version.
+- `deploy-tables.py`: refuses a second parental (Cascade) lookup on a table; retries 429
+  EntityCustomization, SQL 1205 deadlocks and network errors; re-reads a blank label; warns that
+  `{SEQNUM:n}` starts at 1000 and takes an autonumber `seed`. `seed-data.py`: a table's `"after"`
+  list links circular lookups in a second pass (only when empty), `--rows A:B`, strict ISO 8601.
+
+**References**
+
+- `power-automate.md`: four activation and run-time traps; app-written state that silently disables a
+  flow; prove flows on rows the app created; recount counters; deploy order; connections the person
+  creates; redirect logging; failure alerts with the failed action's text; flows stay Off until run
+  once; harness flows; wait after activation; classifier blocks are a stop.
+- `browser-verification.md`, `orchestration.md`: one browser per profile and one canvas build per
+  profile; one Playwright MCP driver per agent; the wrong-app incident; the independent reviewer and
+  the new findings shape; true gate reasons; foreground applies; one token per run; confirms that
+  filter on this run's writes; awkward inputs; a double tap is two clicks 0-200 ms apart.
+- `code-apps.md`: `--solution-id` on the first push proved (the move kept as a fallback); data-source
+  refresh; load once and pass props; error boundary; integer percentage bands; the stamp on every
+  capture; `frameLocator` over CDP; restores re-fire flows.
+- Canvas: busy guard before the write, nested-scope aliases, `Refresh` in a poll, prefilled
+  dropdowns, history by business date, gallery padding, tab stops, staged pushes and release after
+  SAVE LANDED.
+- Dataverse and security: publisher and solution creates, display labels, shared-environment
+  retries, metadata `startswith`, `$ref` deletes, one parental relationship, autonumber seed, role
+  depth and default SharePoint privileges, anonymity through linking tables, people in an app table.
+- Fabric and Power BI: deploy order, reframe and SQL endpoint metadata, upper-case TDS GUIDs, notebook
+  tracebacks, Dataflow Gen2 columns, DuckDB traps, KEEPFILTERS, shared card basis, closed periods,
+  RLS testing, blank Direct Lake members, a target band without custom visuals, Fabric sign-in scope.
+
 ## [0.58.0] - 2026-12-01
 
 - `references/reporting.md` section 4: a Delta `date` column read through `Lakehouse.Contents` can arrive

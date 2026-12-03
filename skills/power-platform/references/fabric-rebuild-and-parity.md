@@ -170,6 +170,20 @@ run the service reported green.
   about 4 s, held in memory for 40 minutes); in a notebook, `notebookutils.credentials.getToken('storage')`
   kept in `storage_options` is fine.
 
+- **Write the traceback where you can read it.** Have each notebook catch, write its traceback to
+  `Files/ops/` in the lakehouse and re-raise, so a pipeline failure that surfaces only as
+  `System_Cancelled_Session_Statements_Failed` is diagnosable without the snapshot. Rebuild (redeploy)
+  notebooks after every transform edit.
+- **Deploy order for a Direct Lake chain:** notebooks deployed and the pipeline run BEFORE the model
+  stage, or framing fails on a gold column that does not exist yet; never reference a table the first
+  load does not write. A pipeline reframe does not sync the SQL endpoint's metadata, so a newly added
+  gold column fails framing until the model stage redeploys.
+- **Dataverse GUIDs arrive upper case from the TDS endpoint**: lower-case every GUID column in silver
+  before joining with sources that send lower case.
+- **Local testing with DuckDB:** `PARTITION BY` an expression over a CTE alias fails "Binder Error:
+  Referenced table e not found" (partition on a plain column); `timestamptz` needs `pytz`; joins over
+  OneLake `string_view` keys fail until cast to `VARCHAR`.
+
 ## 8. Reading lakehouse Delta tables from Python
 
 - **Tables written by Dataflow Gen2 use column mapping** (`delta.columnMapping.mode = name`, parquet columns
@@ -195,3 +209,8 @@ run the service reported green.
   order from each reader: 15,380 ids differed between runs. Sort each feed on all columns (`ORDER BY ALL`)
   before numbering, give every ordering a full tiebreak, and prove determinism by running twice under
   different runtimes and comparing with EXCEPT ALL.
+
+- **Dataflow Gen2 output from Dataverse lacks `versionnumber`, `owneriddsc` and `owneridtype`**
+  ("Referenced column versionnumber not found"): deduplicate silver on `modifiedon`. Its Delta commits
+  carry no commit timestamp (`KeyError 'timestamp'`): fall back to the data file's modification time
+  as UTC. A `deltalake` append with `schema_mode='merge'` needs `engine="rust"`.

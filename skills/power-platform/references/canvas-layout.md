@@ -148,6 +148,11 @@ and text that wraps in a box that holds one line. Measured in a published player
 - **A gallery keeps every row in the DOM well past its viewport.** Automation that counts DOM hits
   or compares rectangles is fooled; use `elementFromPoint` and viewport bounds.
 
+- **Padding sits above, between and below the rows.** Two rows of `TemplateSize: 56` with
+  `TemplatePadding: 4` need `2*56 + 3*4 = 124` px, not 112, or the second row's bottom is clipped
+  (seen on chip galleries). Height for n whole rows: `n*TemplateSize + (n+1)*TemplatePadding`. A
+  wrapped two-line label at size 11 needs `PaddingTop`/`PaddingBottom` 0 or about 46 px.
+
 ## 4. Unclickable controls: z-order and its exception
 
 **Declaration order in `.pa.yaml` is z-order.** An interactive control declared **before**
@@ -239,7 +244,8 @@ reads the live Studio session and is the second check. Run both; neither stands 
 (what the server's checker reports has not been measured here).
 
 - **`no-accessible-name`.** A screen reader announces an input, or a clickable control that shows
-  no text, as "edit" or "button" with nothing else, unless `AccessibleLabel` is set. A label drawn
+  no text, as "edit" or "button" with nothing else, unless `AccessibleLabel` is set. (A classic
+  Button has no `AccessibleLabel`: its name is `Text`.) A label drawn
   beside an input is not associated with it in canvas. Flagged: every visible input (text, number,
   combo box, dropdown, date picker, toggle, slider, radio, list box) and every icon, image or shape
   with an `OnSelect` - including an empty `AccessibleLabel: =""`, which is right for a decorative
@@ -274,6 +280,12 @@ reads the live Studio session and is the second check. Run both; neither stands 
   `lyPhone = lyW < 700`, `If(lyPhone, 14, 28)`, `Mod` and `RoundDown` are evaluated at the screen
   width given, so geometry written that way is measured rather than skipped. An `If` whose
   condition still does not resolve takes the smaller branch, as before.
+
+- **Not every accessibility finding is a tab stop.** Non-interactive labels and rectangles flagged for
+  `TabIndex` stay out of the tab order (a tab stop on them is a dead keyboard stop); galleries and
+  every control that acts take one. When a layout checker evaluates a navigation height variable as 0
+  at phone width, derive the positions from that variable explicitly so the checker and the player
+  agree.
 
 ## 7. What a static geometry audit must do to be worth running
 

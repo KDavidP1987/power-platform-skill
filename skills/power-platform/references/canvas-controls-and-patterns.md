@@ -337,6 +337,11 @@ copying a working control from the same app.
 - **A canvas DropDown renders as a `<select>` with no accessible name**; automation addresses it by
   index (`browser-verification.md`).
 
+- **A classic DropDown with `AllowEmptySelection: =true` clears when the person re-chooses the value
+  already shown.** On a form prefilled from last period this blanked required ratings and failed the
+  submit (it read like a driver fault for two rounds). A prefilled required dropdown takes
+  `AllowEmptySelection: =false` and an explicit fallback `Default`.
+
 ## 7. Gallery
 
 - **Gallery-level `OnSelect` may not fire on a row click in the player.** Give each row a visible
@@ -384,6 +389,11 @@ copying a working control from the same app.
   undismissed message panel is a gate like any other.
 - **Browsers throttle timers in background tabs**, so a timer test in a background tab appears to
   fail. Keep the tab under test in front.
+
+- **Polling for a flow's result: `Refresh` first.** A Timer's `LookUp('Drafts', id = gblDraftId)` kept
+  returning a draft the flow had already deleted (the app serves a record it just patched from its
+  cache), so the screen said "Still submitting" though the flow finished in 5 s. `Refresh(Drafts)` at
+  the top of each tick fixed it.
 
 ## 9. Changing or repurposing a control
 
@@ -612,6 +622,15 @@ copying a working control from the same app.
   every writer. Patching a header once per line inside a `ForAll` re-fired an update-triggered logger
   per patch: one submit wrote thirteen change rows.
 
+- **Set the busy guard BEFORE the write.** Disabling a button after the Patch returns lets a double
+  tap create two rows. `Set(gblBusy, true)` is the first statement, `DisplayMode` reads it, and the
+  flag clears at the end (also on error). A guard inside a hidden button reached by `Select()` does
+  not help: each tap queues its own Select, and the first run sets and clears the flag before the
+  second starts (a real double click wrote two requests). Set the flag in the VISIBLE button before
+  `Select(hidden)`, and let the hidden button run only while the flag is set.
+- **Never ship an action whose processing flow is not built.** A request the app records but nothing
+  processes waits forever, and here it also blocked the person's next request.
+
 ## 13. Permission gating in canvas
 
 A canvas gate controls what the APP offers. Anyone with the table privilege can still write through
@@ -799,6 +818,12 @@ that writes them to a workbook tab with app deep links (`?id=<id>&tab=<tab>`), a
 the target screen checks `tab` against an allow-list before using it. Keep ONE rule list that drives
 both the page and the workbook, so the two cannot disagree, and recount from live data, not from a
 load's findings (`data-migration.md`).
+
+- **History shows the event's business date, not `createdon`.** Seeded transitions all read "today"
+  beside a stage-entered date six months back, because the screen showed `createdon` while the seed
+  and the flow both wrote the event date column. Build a history label from every kind of event: a
+  committee decision has no requested action, and a label built from the action alone rendered
+  ", applied".
 
 ## 16. Lists: filter, search, group, sort
 

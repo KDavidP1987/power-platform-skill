@@ -449,6 +449,10 @@ None are visible in the maker portal; all surface the first time a formula reach
 - **Do schema before screens**, and get types right while tables are empty. Column Descriptions show
   in model-driven forms; put business notes that are labels, not rules, there.
 
+- **Autonumber starts at 1000.** A `{SEQNUM:5}` format produced `ORD-01000` first. Set the seed with
+  `SetAutoNumberSeed` at deploy when numbering must start at 1, and name an autonumber column
+  `<thing>number`, never `<table>id` (the primary key's name).
+
 ## 12. Relationship behaviour is a design decision
 
 Decide delete (and share and assign) behaviour per link, and document it per table: a delete is
@@ -486,6 +490,10 @@ often more than one row.
   (`security-and-access.md`, section 7).
 - Audit and log tables should denormalize their subject (whose record, which week), so the trail
   survives the record's deletion.
+
+- **One parental relationship per table.** Cascade delete on a second lookup fails "400 ... is
+  parented to Entity X. Cannot create another parental relation": make every secondary lookup
+  Restrict (or RemoveLink).
 
 ## 13. Rules the schema cannot hold
 

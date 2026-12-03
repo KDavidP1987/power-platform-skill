@@ -126,6 +126,18 @@ asserting against a sign-in form.
   until dismissed. Tick "don't show again" in the persistent profile; the driver clicks "Got it"
   when it finds one.
 
+- **One browser per profile at a time.** A second Edge launched on a held profile showed the person
+  "Microsoft Edge can't read and write to its data directory"; another walk launched minutes after a
+  Studio push on the same profile, Edge said "Opening in existing browser session", the walk navigated
+  the held Studio tab away and the unsaved push was lost. `canvas-browser.mjs` (0.59.0) holds a lock
+  file in the profile for the browser's life and refuses to launch while a live process holds it;
+  "Opening in existing browser session" is a hard stop, never a fallback. Parallel agents use the
+  holder over CDP, a separate profile, or wait.
+- **Playwright MCP: one driver per agent.** Attaching to a port another session's driver holds drives
+  THAT session's active tab (one agent's first `goto` navigated another agent's page). Each agent
+  starts its own driver on its own port. The MCP server saves screenshots only under its allowed
+  workspace roots ("File access denied ... outside allowed roots"): save there, then copy.
+
 ## 4. Finding the app: it is in an iframe
 
 The top-level player page is only Microsoft's chrome (app launcher, share, account). The app
@@ -184,6 +196,10 @@ controls existed) and only the screenshot showed a blank panel.
   list that came back empty (a modern ComboBox's `Selected` read inside a `Filter` over a
   collection), and OData errors on load naming a retired table reflected real orphaned
   relationships.
+
+- **The player's error banner is outside the frame and the console.** A walk reported "console clean of
+  app errors" while the player showed a red "Invalid operation: division by zero." banner on the first
+  load. From 0.59.0 a walk scans the notification bar and fails the step on an error banner.
 
 ## 6. Rules for exercising a feature
 
@@ -351,6 +367,20 @@ evidence. Design each one so the broken version gives a different answer.
   restriction test needs (removing the only admin, writing another person's record, a submit that
   would email a manager). Do not route around it: hand the user the single command with what it
   changes and how it is undone, and report the restriction as unverified until it ran.
+
+- **Confirm what THIS run wrote.** A confirm that filtered on the parent only ("transitions of order X,
+  count 1") counted seeded rows, read 3, and looked like a double write while run history showed the
+  flow ran once. Filter on the action and a walk-unique text, with `changedThisRun`, and read
+  `flow-runs.py` before blaming the app.
+- **After a write that should start a flow, read the run history**, not only the row: a flow that
+  never started (section `power-automate.md` 4) leaves a perfectly correct row behind.
+- **Walk the awkward inputs before hand-back.** Acceptance walks found what build checks did not: a
+  decimal typed into an hours input saved as 0, a missing "fill the rest" action, and no approver for
+  the person at the top of the hierarchy. Type fractional values, and walk as the person without a
+  manager.
+- **Two click steps are not a double tap**: the second click lands seconds later and tests a resend.
+  A real double tap is two clicks 0-200 ms apart (or one click with `clickCount: 2`). To check an action is absent, look for a button
+  with that exact accessible name, not its text anywhere (a history line may mention it).
 
 ## 9. Input mechanics
 
@@ -590,6 +620,20 @@ negative. Use it for "is my code right?" and the player for "what do users get?"
   hangs. Close Studio **before** any solution import. Releasing the edit lock does not release the
   browser profile (section 3); the driver's `close-studio` quits the held browser afterwards.
 
+- **The publish attaches to a held Studio.** `publish` connects over CDP to the browser `studio`
+  holds ("no browser context on port N - run `studio` first"). To hand a publish to the person, the
+  lead starts `studio` on that port and keeps it running; the person's `!` line runs `publish` only.
+  Run `studio` (the holder) in the background **without** a `timeout` wrapper: killed at N seconds it
+  takes the browser with it, and the next command fails `connect ECONNREFUSED`. Time-limit only the
+  commands that attach. `play --port` opens no debugging port.
+- **The held Studio must be this build's app.** One agent's `publish --reload-first` attached to the
+  Studio another agent had opened on the same profile a minute earlier and published THAT app,
+  counting it as this build's publish; `close-studio --discard` then threw away the other build's
+  edits. From 0.59.0 `save`, `dirty`, `publish` and `close-studio` refuse when the window title or app
+  id differs from `--config`, and another app's publish never counts against this build's gate.
+- **An edit lock can outlive its holder** for 20-60 minutes (connect 422, Studio read-only): wait it
+  out or resume the held session; do not start a second create.
+
 ## 12. Adding or refreshing a data source through the browser
 
 Same kind of drive: Data pane, Add data, search the table, confirm the **logical name** in the
@@ -790,6 +834,11 @@ app's navigation; it uses `viewport`, `capture` and `clipcheck`, so it also fail
 Give the images to impeccable `critique` and record the result in `docs/design-critique.md`
 (`project-setup.md` section 3). Capture as the role that uses the screen, and from the published
 player, not Studio.
+
+- **Captures hide the host bar.** The full player shows the tenant logo and the signed-in person's
+  name and photo. `walk`, `play` and captures open the player with `hidenavbar=true` from 0.59.0
+  (`--show-navbar` to opt out); crop anything else to the app frame, and open every file before it is
+  committed.
 
 ## 17. What browser verification does not prove
 

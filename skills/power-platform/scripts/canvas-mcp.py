@@ -48,8 +48,10 @@ buildStampVariable (gblBuild; ignored by diff), optional serverCommand (a list; 
 Order that works: reload Studio in edit mode and wait for "(Editing)" (`canvas-browser.mjs studio
 --reload`), THEN run hold in the background and wait for its PUSHED CLEAN line; read a changed control
 back in Studio; `canvas-browser.mjs save` (SAVE LANDED); then create the release file. The hold
-releases when save-proof.json is newer than the push. Write "saved" into the release file when you read
-"Saved: <time>" after the push by eye, or "discard" to drop the push without saving.
+releases when save-proof.json is newer than the push; create the release file only AFTER reading SAVE
+LANDED (measured: "saved" written in the same command as a save that exited 7 released the hold and the
+push was lost). Saved by hand with no driver? Write "saved by hand" after reading "Saved: <time>" by eye;
+a bare "saved" with no proof keeps holding. "discard" drops the push without saving.
 Exit codes: 0 ok (diff: no difference), 1 refused, failed or a difference found, 2 usage or configuration.
 """
 import hashlib
@@ -75,6 +77,38 @@ _PIN = os.environ.get("CANVAS_MCP_VERSION", "").strip()
 DEFAULT_CMD = (["dnx", "Microsoft.PowerApps.CanvasAuthoring.McpServer" + ("@" + _PIN if _PIN else ""), "--yes"]
                + ([] if _PIN else ["--prerelease"])
                + ["--source", "https://api.nuget.org/v3/index.json"])
+PACKAGE_ID = "microsoft.powerapps.canvasauthoring.mcpserver"
+
+
+def pinned_cmd(version):
+    return ["dnx", "Microsoft.PowerApps.CanvasAuthoring.McpServer@" + version, "--yes",
+            "--source", "https://api.nuget.org/v3/index.json"]
+
+
+def _version_key(v):
+    # 1.2.3 > 1.2.3-preview.4 > 1.2.2; a name that is not a version sorts first and is never picked.
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$", v)
+    if not m:
+        return None
+    pre = m.group(4)
+    tail = (1, ()) if pre is None else (0, tuple((0, int(x)) if x.isdigit() else (1, x) for x in re.split(r"[.-]", pre)))
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))) + tail
+
+
+def newest_cached_version(packages_dir=None):
+    """The newest server version already in the NuGet cache (it started before, so its platform package
+    exists), or None. Measured: the floating server failed to start ("AUTHORING SERVER DID NOT START"),
+    and the newest cached version pushed clean at once."""
+    root = packages_dir or os.environ.get("NUGET_PACKAGES") or os.path.join(os.path.expanduser("~"), ".nuget", "packages")
+    d = os.path.join(root, PACKAGE_ID)
+    try:
+        names = [n for n in os.listdir(d) if os.path.isdir(os.path.join(d, n)) and os.listdir(os.path.join(d, n))]
+    except OSError:
+        return None
+    keyed = [(k, n) for n, k in ((n, _version_key(n)) for n in names) if k is not None]
+    return max(keyed)[1] if keyed else None
+
+
 NO_SESSION = "No active coauthoring canvas designer session detected"
 SERVER_EXE = "CanvasAuthoringMcpServer"
 
@@ -133,12 +167,14 @@ def src_hash(src_dir):
 
 def release_verdict(content, proof, push_ms):
     """What a release request means for a held push: 'discard' (drop it, no save wanted), 'release'
-    (a save newer than the push is proven, by the driver's proof file or by a person writing 'saved'),
-    or 'wait'. Measured: releasing about 40 s after a Save click, before the save landed, lost it."""
+    (a save newer than the push is proven, by the driver's proof file or by a person writing 'saved by
+    hand'), or 'wait'. Measured: releasing about 40 s after a Save click, before the save landed, lost it;
+    and a bare 'saved' written in the same command as a save that exited 7 (no proof) lost another, so a
+    bare 'saved' no longer releases on its own."""
     c = (content or "").strip().lower()
     if c.startswith("discard"):
         return "discard"
-    if c.startswith("saved"):
+    if c.startswith("saved by hand"):
         return "release"
     try:
         if proof and float(proof.get("atMs", 0)) >= push_ms:
@@ -357,7 +393,10 @@ def selftest():
     check("release: no proof waits", release_verdict("", None, 1000) == "wait")
     check("release: proof older than the push waits", release_verdict("", {"atMs": 900}, 1000) == "wait")
     check("release: proof newer than the push releases", release_verdict("", {"atMs": 1500}, 1000) == "release")
-    check("release: 'saved' (read by eye) releases", release_verdict("saved 10:41", None, 1000) == "release")
+    check("release: 'saved by hand' (read by eye) releases", release_verdict("saved by hand 10:41", None, 1000) == "release")
+    check("release: a bare 'saved' with no proof waits (a save that exited 7)", release_verdict("saved", None, 1000) == "wait")
+    check("release: a bare 'saved' with a proof older than the push waits", release_verdict("saved\n", {"atMs": 900}, 1000) == "wait")
+    check("release: a bare 'saved' with a proof newer than the push releases", release_verdict("saved", {"atMs": 1200}, 1000) == "release")
     check("release: 'discard' drops the push", release_verdict("discard\n", {"atMs": 1}, 1000) == "discard")
 
     # The order-independent diff. Source as written; the session re-ordered, re-serialised, and kept a
@@ -421,6 +460,20 @@ def selftest():
         check("push hash: stable", h1 == src_hash(a) and h1 and len(h1) == 64)
         check("push hash: a changed file moves it", h1 != src_hash(c))
         check("push hash: no folder", src_hash(os.path.join(tmp, "none")) is None)
+        # The hold's fallback: the newest version already in the NuGet cache, never an empty folder.
+        pk = os.path.join(tmp, "nuget", PACKAGE_ID)
+        for v, files in (("1.1.5", True), ("1.2.3", True), ("1.2.3-preview.4", True), ("1.10.0-preview.1", True),
+                         ("1.10.1", False), ("notaversion", True)):
+            os.makedirs(os.path.join(pk, v))
+            if files:
+                open(os.path.join(pk, v, "x.nupkg"), "w").close()
+        check("cached version: newest with content wins (1.10.0-preview.1 over 1.2.3; empty 1.10.1 skipped)",
+              newest_cached_version(os.path.join(tmp, "nuget")) == "1.10.0-preview.1")
+        shutil.rmtree(os.path.join(pk, "1.10.0-preview.1"))
+        check("cached version: a release beats its own preview", newest_cached_version(os.path.join(tmp, "nuget")) == "1.2.3")
+        check("cached version: no cache gives None", newest_cached_version(os.path.join(tmp, "missing")) is None)
+        check("cached version: the pinned command drops --prerelease", "--prerelease" not in pinned_cmd("1.2.3")
+              and pinned_cmd("1.2.3")[1].endswith("@1.2.3"))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     for name, ok in checks:
@@ -463,6 +516,7 @@ class Client(object):
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   text=True, encoding="utf-8", errors="replace", bufsize=1, shell=(os.name == "nt"))
         self.n = 0
+        self.started = False   # True once initialize answered: a failure after that may follow a push
 
         def drain():
             for line in self.p.stderr:
@@ -503,6 +557,7 @@ class Client(object):
                                  "clientInfo": {"name": "canvas-mcp", "version": "1"}})
         self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
         self.p.stdin.flush()
+        self.started = True
 
     def close(self):
         for step in (lambda: self.p.stdin.close(), lambda: self.p.terminate(), lambda: self.p.wait(timeout=10)):
@@ -584,7 +639,8 @@ def run(c, action, args, cfg, root):
         print("  Read a changed property back in Studio, then `canvas-browser.mjs save` (SAVE LANDED), then create:")
         print("    %s" % release)
         print("  The hold releases once a save newer than this push is proven (%s)." % proof_file)
-        print("  Saved by hand? Write 'saved' into the release file after reading 'Saved: <time>'. 'discard' drops the push.")
+        print("  Create it only AFTER SAVE LANDED. Saved by hand without the driver? Write 'saved by hand' after reading")
+        print("  'Saved: <time>' in Studio. 'discard' drops the push.")
         print("  Auto-release after %d minutes." % (cap // 60), flush=True)
         waited, told = 0, False
         while waited < cap:
@@ -609,7 +665,8 @@ def run(c, action, args, cfg, root):
                 if not told:
                     print("RELEASE REQUESTED, but no save newer than the push is proven. STILL HOLDING:")
                     print("  releasing before the save lands loses it (measured: a release about 40 s after the Save click).")
-                    print("  Run `canvas-browser.mjs save` until SAVE LANDED, or write 'saved' or 'discard' into the release file.", flush=True)
+                    print("  Run `canvas-browser.mjs save` until SAVE LANDED (exit 7 is not a save: `dirty` then `save` again),")
+                    print("  or write 'saved by hand' (read in Studio) or 'discard' into the release file.", flush=True)
                     told = True
             time.sleep(5)
             waited += 5
@@ -689,7 +746,19 @@ def main():
         return 2
     c = Client(cfg.get("serverCommand") or DEFAULT_CMD)
     try:
-        return run(c, argv[0], argv[1:], cfg, root)
+        try:
+            return run(c, argv[0], argv[1:], cfg, root)
+        except ServerGone as e:
+            # The floating server never answered initialize (nothing can have been pushed): retry once on the
+            # newest version already cached, unless a version or a server command was chosen on purpose.
+            cached = None if (c.started or _PIN or cfg.get("serverCommand")) else newest_cached_version()
+            if not cached:
+                raise
+            print("\nThe floating authoring server did not start (%s); retrying once on the newest cached version %s "
+                  "(set CANVAS_MCP_VERSION=%s to pin it)." % (e, cached, cached))
+            c.close()
+            c = Client(pinned_cmd(cached))
+            return run(c, argv[0], argv[1:], cfg, root)
     except ServerGone as e:
         print("\nAUTHORING SERVER DID NOT START OR EXITED (%s). NOTHING WAS PUSHED - stop the chain here." % e)
         print("  Run the server command by hand to read its error:")

@@ -2,7 +2,7 @@
 ![SkillEra Skills: open-source Agent Skills for Claude Code, Codex, Cursor and any agent that reads SKILL.md](assets/banner-dark.png#gh-dark-mode-only)
 
 [![validate](https://github.com/KDavidP1987/power-platform-skill/actions/workflows/validate.yml/badge.svg)](https://github.com/KDavidP1987/power-platform-skill/actions/workflows/validate.yml)
-[![plugin 0.58.0](https://img.shields.io/badge/plugin-0.58.0-1F3A5F)](.claude-plugin/plugin.json)
+[![plugin 0.59.0](https://img.shields.io/badge/plugin-0.59.0-1F3A5F)](.claude-plugin/plugin.json)
 [![license MIT](https://img.shields.io/badge/license-MIT-2E7D6B)](LICENSE)
 [![evaluation 133/148 vs 98/148](https://img.shields.io/badge/evaluation-133%2F148%20vs%2098%2F148-0B6E72)](https://kdavidp1987.github.io/power-platform-skill/evaluation.html)
 
@@ -14,7 +14,7 @@ Build Power Apps canvas apps, Dataverse solutions and Power Automate flows with 
 git, a portable artifact built from it, a deliberate deployment, and every change proved by
 performing the task in the published app, driven by Playwright. A clean compile is not enough.
 
-Version 0.58.0 · MIT · an [Agent Skill](https://agentskills.io) by [SkillEra](https://skillera.io) · [Changelog](CHANGELOG.md) · [Evaluation report](https://kdavidp1987.github.io/power-platform-skill/evaluation.html)
+Version 0.59.0 · MIT · an [Agent Skill](https://agentskills.io) by [SkillEra](https://skillera.io) · [Changelog](CHANGELOG.md) · [Evaluation report](https://kdavidp1987.github.io/power-platform-skill/evaluation.html)
 
 > [!NOTE]
 > On ten realistic Power Platform tasks, run twice each, the same model passed **133 of 148** graded
@@ -81,7 +81,7 @@ is being worked. It is kept in step with the [roadmap](ROADMAP.md#backlog-to-10)
 | 30 | Fabric ETL: data quality and reconciliation report: row counts and totals per layer against the source, rule results (keys unique, no orphan joins, required values), trend over runs | The verification scripts in each project already compute this; publishing it is the evidence a reviewer and a finance owner ask for | Open |
 | 31 | Fabric workspace commands `fabric.py retire` (backup every definition, readers scan, quiet-since from the job history, ordered deletes, plan then apply) and `fabric.py organize` (a layout manifest: relocate folders by id, virtual-tree plan, a portal list for the items the API cannot see) | Both procedures were proved in one project as its own scripts (84 items retired, 57 moves applied); every workspace clean-up needs them, and a script written fresh each time repeats the measured traps (duplicate schedules, local-time job stamps, Gen1 items the API cannot list) | Open: `fabric.py schedules` (0.49) is the read-only half |
 | 32 | `capture-gaps`: a site's SharePoint lists joined to the bronze manifest and the Dataverse tables, giving the three tiers (duplicates a table, belongs to an unapproved app, captured by nothing) and a list register stub | The question after every medallion's first stage; done by hand once, from list counts and two inventories | Open: the method is in `fabric-rebuild-and-parity.md` 2 (0.49) |
-| 33 | Code apps: a planned write test (save twelve periods, read back from Dataverse, exact restore), a non-admin session, and `--solution-id` on push proved | `code-apps.md` 6-7 is written from a read-only prototype; saving and solution placement are documented, not yet performed | Open: 0.51 shipped the reference from the read-only build |
+| 33 | Code apps: a planned write test (save twelve periods, read back from Dataverse, exact restore), a non-admin session, and `--solution-id` on push proved | `code-apps.md` 6-7 is written from a read-only prototype; saving and solution placement are documented, not yet performed | Partly done in 0.59: `--solution-id` on the first push proved (the app is created in the project's solution; the move is kept as a fallback). Open: the planned write test and a non-admin session |
 <!-- backlog:end -->
 
 ## Not yet fully tested

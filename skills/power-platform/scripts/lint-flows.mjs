@@ -10,6 +10,9 @@
 //   node lint-flows.mjs <path> --entity-sets sets.json   also verify every entityName
 //   node lint-flows.mjs <path> --date-only cols.json     flag date-only columns used as instants
 //                                                        (cols.json: ["app_approvedon", ...])
+//   node lint-flows.mjs <path> --choices cols.json       flag empty() over choice columns (statecode and
+//                                                        statuscode are always checked)
+//   Each list option takes a JSON file (array, object keys, or a metadata {value:[...]}) or a,b,c inline.
 //   node lint-flows.mjs --selftest
 //   --json  machine-readable output
 //   --work-dir <dir>  where the run record goes (default .ship-work in the current folder)
@@ -838,7 +841,61 @@ function checkRecurrence(flow, add) {
     const st = t && t.type === 'Recurrence' && t.recurrence && t.recurrence.startTime;
     if (st && recurrenceTooFar(st)) add('error', 'recurrence-start-too-far', `trigger '${n}' starts at ${st}, more than 49 years ahead; ` +
       `activation refuses it (InvalidWorkflowTriggerRecurrence). For an on-demand-only flow use a start within 49 years, e.g. 2070-01-01.`);
+    const r = t && t.type === 'Recurrence' && t.recurrence;
+    if (r && r.schedule && Object.keys(r.schedule).length && !/^(day|week)$/i.test(String(r.frequency || ''))) {
+      add('error', 'recurrence-schedule-frequency', `trigger '${n}' runs every ${r.interval || 1} ${r.frequency} with a schedule ` +
+        `(${Object.keys(r.schedule).join(', ')}); a schedule is allowed only with Day or Week, so activation fails ` +
+        `"InvalidWorkflowTriggerRecurrenceSchedule". For an hourly run at a set minute drop the schedule and set startTime at that minute.`);
+    }
   }
+}
+
+// Definition shapes the designer refuses only at create, activation or run time (lessons from real
+// builds): every one passed pack and import.
+// - createArray() with no arguments fails at RUN time ("createArray expects a comma separated list of
+//   parameters"); an empty array is json('[]').
+function checkCreateArrayEmpty(flow, add) {
+  const scan = (strs, where) => { if (strs.some((s) => /\bcreateArray\s*\(\s*\)/i.test(s))) add('error', 'createarray-empty',
+    `${where}: createArray() with no arguments fails at run time ("createArray expects a comma separated list of parameters"). ` +
+    `Write json('[]') for an empty array.`); };
+  for (const [n, t] of Object.entries(flow.def.triggers || {})) scan(stringsIn(t), `trigger '${n}'`);
+  walk(flow.def.actions, (n, a) => scan(stringsIn(JSON.parse(ownJson(a))), `'${n}'`));
+}
+// - Action names are global per flow, not per scope: the same name in two Switch cases (or in a Scope
+//   and an If branch) makes the create fail "An item with the same key has already been added".
+function checkDuplicateNames(flow, add) {
+  const seen = new Map();
+  walk(flow.def.actions, (n, a, trail) => {
+    const where = trail.map((x) => x.name).join(' > ') || 'root';
+    if (seen.has(n)) add('error', 'duplicate-action-name', `action name '${n}' is used twice (in ${seen.get(n)} and in ${where}). ` +
+      `Names are global per flow, not per Switch case or branch: the create fails "An item with the same key has already been added". Suffix each with its case.`);
+    else seen.set(n, where);
+  });
+}
+// - Initialize variable is allowed only at the top level; inside any scope (Try, If, Switch, loop)
+//   activation fails "InvalidVariableInitialization ... cannot be nested in an action of type ...".
+function checkNestedVariableInit(flow, add) {
+  walk(flow.def.actions, (n, a, trail) => {
+    if (a.type === 'InitializeVariable' && trail.length) add('error', 'variable-init-nested', `'${n}' initialises a variable inside ` +
+      `'${trail[trail.length - 1].name}' (${trail[trail.length - 1].act.type}). Activation fails "InvalidVariableInitialization": ` +
+      `initialise every variable at the root and Set it inside the scope.`);
+  });
+}
+// - empty() over a choice (option set) value: the value is an Integer, and empty() accepts only an
+//   object, array or string, so the run fails "'empty' expects its parameter to be ... Integer". Known
+//   only with a list of choice columns (--choices), plus statecode and statuscode, which are always choices.
+const ALWAYS_CHOICE = ['statecode', 'statuscode'];
+function checkEmptyOnChoice(flow, choices, add) {
+  const cols = new Set([...ALWAYS_CHOICE, ...(choices || [])]);
+  const re = /\bempty\(\s*(?:[^()]|\([^()]*\))*?\[\s*'(?:body\/)?([a-z0-9_]+)'\s*\]\s*\)/gi;
+  const scan = (strs, where) => {
+    for (const s of strs) for (const m of s.matchAll(re)) {
+      if (cols.has(m[1].toLowerCase())) add('error', 'empty-on-choice', `${where}: empty() over the choice column ${m[1]}. A choice value ` +
+        `is an Integer and empty() fails at run time ("expects its parameter to be an object, an array or a string"). Test equals(<value>, null).`);
+    }
+  };
+  for (const [n, t] of Object.entries(flow.def.triggers || {})) scan(stringsIn(t), `trigger '${n}'`);
+  walk(flow.def.actions, (n, a) => scan(stringsIn(JSON.parse(ownJson(a))), `'${n}'`));
 }
 
 function checkEntitySets(flow, sets, add) {
@@ -1039,7 +1096,7 @@ function checkSafeRecipients(flow, add) {
   if (sends && !composes.has('Is_live')) add('error', 'unsafe-recipient', `the flow sends messages but has no Compose named Is_live.`);
 }
 
-export function lint(flows, { entitySets = null, dateOnly = null, safeRecipients = false } = {}) {
+export function lint(flows, { entitySets = null, dateOnly = null, choices = null, safeRecipients = false } = {}) {
   const results = [];
   for (const flow of flows) {
     const items = [];
@@ -1062,6 +1119,10 @@ export function lint(flows, { entitySets = null, dateOnly = null, safeRecipients
     checkAtPropertyNames(flow, add);
     checkTriggerCount(flow, add);
     checkDateOnly(flow, dateOnly, add);
+    checkCreateArrayEmpty(flow, add);
+    checkDuplicateNames(flow, add);
+    checkNestedVariableInit(flow, add);
+    checkEmptyOnChoice(flow, choices, add);
     checkShapeNotes(flow, add);
     results.push({ file: flow.file, flow: flow.name, items });
   }
@@ -1340,13 +1401,72 @@ function selftest() {
     if (!rec || back.count !== 2 || back.clean !== false || !Date.parse(back.at)) graphFails.push('run record: not written as {at, clean, count, paths}');
     fs.rmSync(wd, { recursive: true, force: true });
   }
+  // Definition shapes refused at create, activation or run time: each rule red on the bad shape, silent on the good.
+  {
+    const mini = (actions, triggers = { manual: { type: 'Request', kind: 'Button' } }) => ({ file: 'm.json', name: 'm', refs: {}, def: { triggers, actions } });
+    const codesOf = (f, opts = {}) => lint([f], opts).results[0].items.filter((i) => i.level !== 'info').map((i) => i.code);
+    const sw = (dup) => ({ Route: { type: 'Switch', runAfter: {}, expression: '@triggerBody()?[\'kind\']', cases: {
+      A: { case: 'a', actions: { [dup ? 'Notify' : 'Notify_a']: { type: 'Compose', inputs: 1 } } },
+      B: { case: 'b', actions: { [dup ? 'Notify' : 'Notify_b']: { type: 'Compose', inputs: 2 } } } } } });
+    const tryScope = (nested) => ({ ...(nested ? {} : { Init_count: { type: 'InitializeVariable', runAfter: {}, inputs: { variables: [{ name: 'n', type: 'integer', value: 0 }] } } }),
+      Try: { type: 'Scope', runAfter: nested ? {} : { Init_count: ['Succeeded'] }, actions: nested
+        ? { Init_count: { type: 'InitializeVariable', inputs: { variables: [{ name: 'n', type: 'integer', value: 0 }] } } }
+        : { Set_count: { type: 'SetVariable', inputs: { name: 'n', value: 1 } } } } });
+    const emptyOn = (col) => ({ Check: { type: 'Compose', runAfter: {}, inputs: `@empty(triggerOutputs()?['body/${col}'])` } });
+    const hourly = (schedule) => ({ Every_hour: { type: 'Recurrence', recurrence: { frequency: 'Hour', interval: 1, ...(schedule ? { schedule: { minutes: [15] } } : { startTime: '2026-01-01T00:15:00Z' }) } } });
+    const cases = [
+      ['createarray-empty', mini({ Empty: { type: 'Compose', runAfter: {}, inputs: '@createArray()' } }), mini({ Empty: { type: 'Compose', runAfter: {}, inputs: "@json('[]')" } }), {}],
+      ['duplicate-action-name', mini(sw(true)), mini(sw(false)), {}],
+      ['variable-init-nested', mini(tryScope(true)), mini(tryScope(false)), {}],
+      ['empty-on-choice', mini(emptyOn('app_priority')), mini(emptyOn('app_title')), { choices: new Set(['app_priority']) }],
+      ['empty-on-choice', mini(emptyOn('statuscode')), mini(emptyOn('app_title')), {}],
+      ['recurrence-schedule-frequency', mini({}, hourly(true)), mini({}, hourly(false)), {}],
+    ];
+    for (const [code, badF, goodF, opts] of cases) {
+      if (!codesOf(badF, opts).includes(code)) graphFails.push(`${code}: not raised on the bad shape`);
+      if (codesOf(goodF, opts).includes(code)) graphFails.push(`${code}: raised on the good shape`);
+    }
+    // A merge flow that repoints earlier merges writes its own filtered trigger column (another row of the same table): a loop.
+    const host = (op) => ({ connectionName: 'shared_commondataserviceforapps', operationId: op });
+    const merge = { file: 'merge.json', name: 'merge', refs: {}, def: {
+      triggers: { When_an_order_is_merged: { type: 'OpenApiConnectionWebhook', inputs: { host: host('SubscribeWebhookTrigger'), parameters: {
+        'subscriptionRequest/message': 3, 'subscriptionRequest/entityname': 'app_order', 'subscriptionRequest/scope': 4, 'subscriptionRequest/filteringattributes': 'app_mergedinto' } } } },
+      actions: { Repoint_earlier: { type: 'OpenApiConnection', runAfter: {}, inputs: { host: host('UpdateRecord'), parameters: {
+        entityName: 'app_orders', recordId: '@items(\'x\')?[\'app_orderid\']', 'item/app_mergedinto@odata.bind': "@triggerOutputs()?['body/_app_mergedinto_value']" } } } } } };
+    const mc = codesOf(merge);
+    if (!mc.includes('writes-filtered-column') && !mc.includes('self-trigger-loop')) graphFails.push('merge repoint: a write of the filtered trigger column on another row is not flagged');
+    // List options: a file (array, object, metadata response) or an inline list; a missing file is a clear error.
+    const files = { 'a.json': '["App_Orders"]', 'b.json': '{"app_orders": 1}', 'c.json': '{"value":[{"EntitySetName":"app_orders"}]}' };
+    const rl = (x) => readList(x, (f) => f in files, (f) => files[f]);
+    for (const k of Object.keys(files)) if (!rl(k).has('app_orders')) graphFails.push(`readList: ${k} not read`);
+    if (!rl('app_orders,app_vendors').has('app_vendors')) graphFails.push('readList: inline list not read');
+    let threw = ''; try { rl('lists/sets.json'); } catch (e) { threw = e.message; }
+    if (!/file not found/.test(threw)) graphFails.push('readList: a missing file must say "file not found"');
+  }
   const ok = missing.length === 0 && good.length === 0 && guardFails.length === 0 && parsed.length === 0 && graphFails.length === 0;
   console.log(ok ? `selftest ok: bad fixture -> ${bad.length} findings (${[...new Set(bad)].join(', ')}), good fixture -> 0, ` +
                    `${GUARD_CASES.length} guard shapes and 2 filteringattributes cases decided as expected, ${GRAPH_CASES.length} loop-graph ` +
-                   `shapes, ${RECIPIENT_CASES.length} recipient shapes, ${APPROVAL_CASES.length} approval shapes, ${GRANT_CASES.length} share shapes and the unfiltered-trigger rule as expected, parser cases ok, run record ok`
+                   `shapes, ${RECIPIENT_CASES.length} recipient shapes, ${APPROVAL_CASES.length} approval shapes, ${GRANT_CASES.length} share shapes and the unfiltered-trigger rule as expected, parser cases ok, 7 definition shapes (createArray, duplicate names, nested variable, empty on choice x2, hourly schedule, merge repoint) and list options ok, run record ok`
                  : `selftest FAILED: missing [${missing.join(', ')}]; good fixture produced: ${good.map((g) => g.code + ': ' + g.msg).join(' | ')}; ` +
                    `guard shapes: [${guardFails.join(' | ')}]; loop graph / recipients: [${graphFails.join(' | ')}]; parser: [${parsed.join(' | ')}]`);
   process.exit(ok ? 0 : 1);
+}
+
+// ---------- list options (--entity-sets, --date-only, --choices) ----------
+// A file holding a JSON array of names, an object whose keys are the names, or a metadata response
+// ({value: [{EntitySetName | LogicalName}]}); or, when no such file exists, the names inline (a,b,c).
+// A value passed where a file was expected used to fail "map is not a function".
+export function readList(arg, exists = fs.existsSync, read = (f) => fs.readFileSync(f, 'utf8')) {
+  if (arg === undefined || arg === null || arg === '' || String(arg).startsWith('--')) throw new Error('needs a file or a comma-separated list');
+  let v;
+  if (exists(arg)) {
+    try { v = JSON.parse(read(arg).replace(/^﻿/, '')); } catch (e) { throw new Error(`${arg} is not JSON: ${e.message}`); }
+  } else if (/[\/]|\.json$/i.test(arg)) throw new Error(`file not found: ${arg}`);
+  else v = String(arg).split(',');
+  if (v && !Array.isArray(v) && Array.isArray(v.value)) v = v.value.map((x) => (x && typeof x === 'object') ? (x.EntitySetName || x.LogicalName || x.name) : x);
+  else if (v && !Array.isArray(v) && typeof v === 'object') v = Object.keys(v);
+  if (!Array.isArray(v)) throw new Error('expected a list of names');
+  return new Set(v.map((x) => String(x).trim().toLowerCase()).filter(Boolean));
 }
 
 // ---------- run record (read by hooks/plugin-gate.mjs before a solution import) ----------
@@ -1363,20 +1483,22 @@ export function writeRecord(workDir, count, clean, paths) {
 const argv = process.argv.slice(2);
 if (argv.includes('--selftest')) selftest();
 else if (argv.length === 0 || argv.includes('--help')) {
-  console.log('usage: node lint-flows.mjs <file-or-folder>... [--entity-sets sets.json] [--date-only cols.json] [--work-dir dir] [--json] [--verbose] | --selftest');
+  console.log('usage: node lint-flows.mjs <file-or-folder>... [--entity-sets sets.json|a,b] [--date-only cols.json|a,b] [--choices cols.json|a,b] [--work-dir dir] [--json] [--verbose] | --selftest');
   process.exit(argv.length === 0 ? 1 : 0);
 } else {
   const listArg = (flag) => {
     const k = argv.indexOf(flag);
-    return k === -1 ? null : new Set(JSON.parse(fs.readFileSync(argv[k + 1], 'utf8')).map((s) => String(s).toLowerCase()));
+    if (k === -1) return null;
+    try { return readList(argv[k + 1]); } catch (e) { console.error(`${flag}: ${e.message}`); process.exit(2); }
   };
   const sets = listArg('--entity-sets');
   const dateOnly = listArg('--date-only');
-  const valueIdx = new Set(['--entity-sets', '--date-only', '--work-dir'].map((f) => argv.indexOf(f)).filter((k) => k !== -1).map((k) => k + 1));
+  const choices = listArg('--choices');
+  const valueIdx = new Set(['--entity-sets', '--date-only', '--choices', '--work-dir'].map((f) => argv.indexOf(f)).filter((k) => k !== -1).map((k) => k + 1));
   const paths = argv.filter((a, k) => !a.startsWith('--') && !valueIdx.has(k));
   const flows = loadFlows(paths);
   if (flows.length === 0) { console.error('No flow definitions found under: ' + paths.join(', ') + ' - this is NOT a pass.'); process.exit(2); }
-  const { results, cycles, edges } = lint(flows, { entitySets: sets, dateOnly, safeRecipients: argv.includes('--require-safe-recipients') });
+  const { results, cycles, edges } = lint(flows, { entitySets: sets, dateOnly, choices, safeRecipients: argv.includes('--require-safe-recipients') });
   if (argv.includes('--json')) { console.log(JSON.stringify({ results, cycles, edges }, null, 2)); }
   else {
     for (const r of results) {

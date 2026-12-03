@@ -180,6 +180,15 @@ if ($existing -notcontains 'app_reference') {
 Security roles can be built the same way and converged with `ReplacePrivilegesRole`
 (`security-and-access.md`, section 4).
 
+- **Never send `MSCRM.SolutionUniqueName` on the request that creates the publisher or the solution**
+  (404 "solution unique name is not valid"), and stop the run when either fails: one first apply
+  failed the publisher and then 274 cascading calls.
+- **Always send a display label.** A column created without one reads back
+  `{LocalizedLabels: [], UserLocalizedLabel: null}`; form builders then fall back to the logical name
+  and a hash of the form changes on every run. Reads can also disagree: the same column's label came
+  back empty on some reads after a rewrite and publish, so re-read a blank label before treating it
+  as a change.
+
 ## 5. `@odata.type` goes first in a metadata payload
 
 A PowerShell hashtable has no order, so `ConvertTo-Json` can emit `@odata.type` **after** the
@@ -206,6 +215,13 @@ these was observed and cleared on retry:
 Retry **only** these, with bounded backoff and a publish between attempts, and rethrow everything
 else. Treat "already exists" as success: an idempotent migration that cannot be re-run part-way is
 not idempotent. Do not stack further operations on top of one that has not settled.
+
+- **Metadata writes in a shared environment collide.** "429 Cannot start another
+  [EntityCustomization]" and "500 Sql error ... 1205" (a deadlock) came back while another
+  provisioner customised the same environment; a transient network error ("fetch failed ...
+  ETIMEDOUT") stopped another. Back off longer on 429 and 1205, retry network errors, and keep every
+  step re-runnable (plan and apply again fixed all three). After 429s a metadata publish can fail
+  "400 ... not found in the MetadataCache"; it clears on re-plan and re-apply.
 
 ## 7. Updating an attribute: a full PUT with the type cast
 
@@ -334,6 +350,11 @@ Resolve dependents of type 60 (forms) with `systemforms(<id>)?$select=name`. Aut
 - **`[` is a wildcard in `startswith` and `contains`** (they become SQL `LIKE`):
   `startswith(app_name,'[DEMO]')` matches nothing. Use `eq` on the full value (an escape was not
   measured), and treat a selection that returns zero rows for a marker you know exists as broken.
+
+- **`startswith` is not supported on metadata entities** ("startswith isn't supported for Metadata
+  Entities", 501 on `EntityDefinitions`): read the list and filter on the client.
+- **Clearing a lookup through `$ref`**: a `DELETE .../app_vendorid/$ref` with `If-Match: *` returned
+  405 "Versioning is not supported at property level"; send it without `If-Match`.
 
 ## 13. Model-driven forms by script
 

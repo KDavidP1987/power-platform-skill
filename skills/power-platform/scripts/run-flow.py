@@ -23,10 +23,18 @@ Options:
     --env, --config, --token-cmd, --token-env    as flow-runs.py
     --selftest          run the built-in tests against recorded, anonymised responses and exit
 
+It starts Recurrence triggers only. To prove a manual, Power Apps or child flow without its app, keep
+a "<tag> | Test harness" flow (Recurrence, far-future start, deployed Off) that calls each of them as
+a child: turn it on, run it here once, turn it off again.
+
 Refusals (exit 2, nothing started):
-  - the flow is not Started (a stopped flow does not run; turn it on through the deploy, not here);
+  - the flow is not Started (a stopped flow does not run). A scheduled flow deployed Off is proved
+    by: turn it on (deploy-flows.py --activate), run it here once while its next scheduled run is
+    hours away, then turn it off again if it is not meant to run yet. A run on data with nothing due
+    proves only the empty path: seed one due row to prove the send or write path;
   - the trigger is not Recurrence: a Dataverse trigger is proved by making the same write the app
-    makes on a test row, a manual or Power Apps trigger from its caller (power-automate.md 11);
+    makes on a test row, a manual or Power Apps trigger from its caller or a kept-Off harness flow
+    (power-automate.md 11);
   - the definition sends to people (email, Teams, approvals) and --send-ok was not given. Pass it
     only when the person has approved this run, and narrow recipients or switch the channels off
     first where the flow has settings for it.
@@ -150,11 +158,15 @@ def run(a):
                                                for n, op, lp in items) or "none"))
     refusals = []
     if p.get("state") != "Started":
-        refusals.append("the flow is %s; a stopped flow does not run. Turn it on through the deploy "
-                        "(deploy-flows.py, or the import's state), then run this again" % p.get("state"))
+        refusals.append("the flow is %s; a stopped flow does not run. To prove it: turn it on through the deploy "
+                        "(deploy-flows.py --activate, or the import's state), run this again while its next scheduled "
+                        "run is hours away, then turn it back off if it is not meant to run yet. A run with nothing "
+                        "due proves only the empty path: seed one due row to prove the send or write path"
+                        % p.get("state"))
     if trig.get("type") != "Recurrence":
         refusals.append("the trigger is %s, not Recurrence. Prove a Dataverse trigger by making the same write "
-                        "the app makes on a test row, and a manual or Power Apps trigger from its caller "
+                        "the app makes on a test row, and a manual, Power Apps or child flow from its caller or "
+                        "from a test-harness flow kept Off (Recurrence, far-future start) that calls it as a child "
                         "(power-automate.md section 11)" % trig.get("type"))
     if refusals:
         for r in refusals:
@@ -350,8 +362,11 @@ def selftest():
         rc, out = go(["Order Created", "--run", "--send-ok"])
         check("a Dataverse-triggered flow is refused (prove it with a test-row write)",
               rc == 2 and not st["posts"] and "not Recurrence" in out)
+        check("the non-Recurrence refusal points to a kept-Off harness flow", "harness flow kept Off" in out)
         rc, out = go(["Order Archive", "--run"])
         check("a stopped flow is refused", rc == 2 and not st["posts"] and "Stopped" in out)
+        check("the stopped refusal states the procedure (on, run once, back off) and the empty-path caveat",
+              "turn it back off" in out and "empty path" in out and "seed one due row" in out)
         st.update(final="Succeeded", send_status="Skipped")
         rc, out = go(["Weekly Digest", "--run", "--send-ok"])
         check("an approved run posts the trigger's run endpoint once",
