@@ -479,7 +479,17 @@ export function structureNotes(text) {
     const on = c.props.OnSelect;
     if (on) {
       const st = splitTop(codeOf(on.src).replace(/^\s*=/, ''), ';');
-      const w = st.findIndex((x) => WRITE_CALL.test(x));
+      // Select(<button>) is a write only when that button's OnSelect writes: measured, Select(<a read-only
+      // loader>) before the busy flag was reported as a double write. An unknown target still counts.
+      const writes = (x) => {
+        if (!WRITE_CALL.test(x)) return false;
+        const only = x.trim().match(/^Select\s*\(\s*([A-Za-z_]\w*)\s*\)$/);
+        if (!only) return true;
+        const t = byName.get(only[1]);
+        if (!t || !t.props.OnSelect) return !t;
+        return splitTop(codeOf(t.props.OnSelect.src).replace(/^\s*=/, ''), ';').some((y) => /(^|[^A-Za-z0-9_.'])(Patch|SubmitForm|Remove|RemoveIf|UpdateIf)\s*\(/.test(y));
+      };
+      const w = st.findIndex(writes);
       const b = busyAt(st);
       if (w >= 0 && b > w) {
         notes.push(`${on.line}: ${c.name}.OnSelect sets its busy flag after ${st[w].trim().match(/\w+/)[0]}(): a double tap starts the write twice ` +
@@ -722,6 +732,8 @@ function selftest() {
     '      - ddRating:', '          Control: Classic/DropDown', '          Properties:', '            Items: =["Low", "High"]', '            AllowEmptySelection: =true', '            Default: =gblLast.Rating',
     '      - lblLines:', '          Control: Label', '          Properties:',
     '            Text: =CountRows(Filter(colOrders, !IsBlank(LookUp(colLines, OrderId = ThisRecord.id))))',
+    '      - btnQuick:', '          Control: Button', '          Properties:', '            OnSelect: |-', '              =Select(btnQuickRun);', '              Set(locSaving, true)',
+    '      - btnQuickRun:', '          Control: Button', '          Properties:', '            OnSelect: =Patch(Orders, Defaults(Orders), {Title: "q"})',
   ].join('\n');
   const structGood = [...sHead,
     '      - btnSave:', '          Control: Button', '          Properties:',
@@ -734,11 +746,14 @@ function selftest() {
     '      - lblLines:', '          Control: Label', '          Properties:',
     '            Text: =CountRows(Filter(colOrders As o, !IsBlank(LookUp(colLines, OrderId = o.id))))',
     '            Tooltip: =Concat(Filter(colLines, ThisRecord.Qty > 0), Title, ", ")',
+    '      - btnRefresh:', '          Control: Button', '          Properties:', '            OnSelect: |-', '              =Select(btnLoad);', '              Set(locSaving, true);',
+    '              Patch(Orders, Defaults(Orders), {Title: "r"});', '              Set(locSaving, false)',
+    '      - btnLoad:', '          Control: Button', '          Properties:', '            OnSelect: =ClearCollect(colOrders, Orders)',
   ].join('\n');
   const sb = structureNotes(structBad), sg = structureNotes(structGood);
-  const structOk = sb.length === 4 && ['nested in Filter()', 'busy flag after Patch()', 'Select(btnSendRun), whose OnSelect', 'allows an empty selection']
+  const structOk = sb.length === 5 && ['nested in Filter()', 'busy flag after Patch()', 'Select(btnSendRun), whose OnSelect', 'allows an empty selection', 'btnQuick.OnSelect sets its busy flag after Select()']
     .every((w) => sb.some((x) => x.includes(w))) && sg.length === 0;
-  if (!structOk) missing.push(`structure notes: ${sb.length} on bad (want 4), ${sg.length} on good (want 0):\n  ${[...sb, ...sg].join('\n  ')}`);
+  if (!structOk) missing.push(`structure notes: ${sb.length} on bad (want 5), ${sg.length} on good (want 0):\n  ${[...sb, ...sg].join('\n  ')}`);
   const nb = formulaNotes(noteBad), ng = formulaNotes(noteGood);
   const notesOk = nb.length === 7 && ['through Coalesce', 'Select()', 'names a month', 'before Text(Sum', 'MoneyShort()', 'With() alias', 'Actuals <> 0']
     .every((w) => nb.some((x) => x.includes(w))) && ng.length === 0;
@@ -777,7 +792,7 @@ function selftest() {
   const directOk = at50.status === 0 && (at50.stdout.match(/^WARN .*ceiling/gm) || []).length === 1 && !/^FAIL/m.test(at50.stdout)
     && at51.status === 1 && (at51.stdout.match(/^FAIL .*ceiling/gm) || []).length === 1 && /0 with faults/.test(at51.stdout);
   const ok = missing.length === 0 && pg.length === 0 && pluginOk && notesOk && fixOk && noteHookOk && ceilingOk && directOk;
-  console.log(ok ? `selftest ok: bad fixture -> ${pb.length} findings, good fixture -> 0, notes 7 on bad and 0 on good, structure notes 4 on bad and 0 on good (nested ThisRecord, busy flag after the write, busy flag only in the Select target, prefilled dropdown allowing empty), ceiling once per folder (fail above, warn at), --fix converts and skips " #", ` +
+  console.log(ok ? `selftest ok: bad fixture -> ${pb.length} findings, good fixture -> 0, notes 7 on bad and 0 on good, structure notes 5 on bad and 0 on good (nested ThisRecord, busy flag after the write or a writing Select, a read-only loader Select allowed, busy flag only in the Select target, prefilled dropdown allowing empty), ceiling once per folder (fail above, warn at), --fix converts and skips " #", ` +
                    `plugin mode runs without a harness or beside a project's own hook and stands down only for its harness copy, notes do not block the hook`
                  : `selftest FAILED: missing [${missing.join(', ')}] on bad; ${pg.length} false finding(s) on good:\n  ${pg.join('\n  ')}` +
                    (notesOk ? '' : `\n  notes: ${nb.length} on bad (want 7), ${ng.length} on good (want 0):\n  ${[...nb, ...ng].join('\n  ')}`) +

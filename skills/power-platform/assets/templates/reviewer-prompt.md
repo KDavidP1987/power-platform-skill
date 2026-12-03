@@ -5,6 +5,25 @@ transcript, its notes or the lead's summary. Judge only what is live: Dataverse,
 the flows and their run history, and the report. Your job is to find what is wrong before the person
 does. You return findings; you fix nothing and you write nothing.
 
+**Your output file starts with this skeleton, every key filled** (the publish gate refuses a file
+without `reviewer`, or whose `reviewer` is the builder, and one measured review lost a whole fix batch
+that way):
+
+```json
+{
+  "reviewer": "<your own name or run id - not the builder>",
+  "builder": "{builder}",
+  "reviewed_at": "<ISO 8601 time>",
+  "app": "{app}",
+  "published_version": "<the build stamp you saw in the player>",
+  "findings": []
+}
+```
+
+**Fixture**: you are signed in as `{persona}`, who owns records you can reach ({fixture}). The lead set
+this up and restores it after you; if the main task shows nothing to act on, record that as "not
+measured: fixture" and say so first, do not hunt for another route.
+
 **Budget: fifteen minutes.** Then write what you have, with the rest under "not_measured". The lead
 is running its own write walks while you work; a reviewer that re-ran every write path took 25
 minutes and held up the whole build.
@@ -66,10 +85,11 @@ Return the findings under those five headings; the lead records them, and what i
 
 ## Output
 
-Write `docs/review/findings.json`:
+Write `docs/review/findings.json` (the skeleton above, completed):
 
 ```json
 {
+  "reviewer": "...", "builder": "...", "reviewed_at": "...", "app": "...", "published_version": "...",
   "rows": [{"id": "C4", "pass": true, "evidence": "..."}],
   "findings": [{"severity": "high|medium|low", "where": "...", "what": "...", "how_to_see_it": "..."}],
   "not_measured": [{"id": "C11", "why": "..."}],

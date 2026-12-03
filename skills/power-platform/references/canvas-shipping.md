@@ -567,6 +567,12 @@ one sync client), build in a local temp directory, compile from there, and copy 
   rectangles saved as literals (`=botY` as `=704`); the full push restored them and `sync --diff`
   caught it. Run `sync --diff` after `insert-gallery` or `delete-control` before trusting the saved app.
 
+**Staging a large push: whole screens, never named formulas without their collections.** A staged
+push that held back named formulas was refused, because App formulas referred to collections defined
+on screens. Staging whole screens without their galleries worked. After the staged push the
+published control order was scrambled; re-pushing the same source from a reloaded Studio fixed it,
+which the published order check (`check-published-order.py`) shows.
+
 ## 5. Proving a save and a publish
 
 | Question | The only evidence that answers it |

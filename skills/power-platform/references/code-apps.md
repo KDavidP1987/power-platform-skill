@@ -220,6 +220,11 @@ Port the screen's job, then improve what it decides:
   1 px width and widened the page by 5 px, which made the whole page scroll sideways. Measure
   `scrollWidth` against `clientWidth` on every phone round.
 
+- **Dates: never the bare browser date input for display.** `<input type="date">` shows the browser
+  locale's order (month first in an en-US browser), which breaks an unambiguous-date rule ("7 Dec 2026").
+  A small `DateInput` component that shows the formatted date when not focused and the native picker
+  when focused kept one format across three apps; keep the value an ISO date underneath.
+
 ## 6. Saving: a dry run first, then a planned write test
 
 - **Build flag for writes** (`VITE_WRITES=on` at build time, off by default). With it off, Save
@@ -281,6 +286,17 @@ Port the screen's job, then improve what it decides:
    old one after in-app hash navigation: **check the stamp on every capture**, and never click until
    it matches (one cached player ran a whole triage on the old build).
 4. Share with `npx pa app share --principal <email>`.
+
+- **The publisher prefix comes from the first push, not from the solution the app moves to.** Two of
+  five apps pushed with `pa app push --solution-id` after creation kept the DEFAULT publisher's prefix
+  in their logical name; three created with the solution from the first push got the solution's.
+  Create the app into its solution (or set the preferred solution) before the first push, then check
+  the `solutioncomponents` row and the logical name's prefix.
+- **`power.config.json` is bound to the build environment.** It holds the environment id and is
+  committed by default, and an unpacked solution carries the same id under
+  `CanvasApps/*_CodeAppPackages/.pa/`. For anything reused (a template, a second environment): ignore
+  `power.config.json`, commit a `power.config.example.json`, blank the id in the unpacked source, and
+  have the deploy run `npx pa init` against the target environment.
 
 ## 8. Verifying in the player
 

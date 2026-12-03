@@ -39,7 +39,10 @@ hook now blocks `Variant: AutoLayout`. This is team experience, not a platform g
 
 **State the unit before quoting a ratio.** A canvas `Size` is in **points**: Size 11 renders at
 about 14.7 CSS px. A "chars per font size" ratio means nothing until you say which of the two it
-divides by.
+divides by. **A modern Button's `FontSize` is in pixels**, not points (FontSize 13 measured 13 px), and
+it pads its caption 12 px a side: five phone bottom-bar captions at 15 px did not fit 360 px as modern
+buttons and fit as classic ones (2 px padding). Subtract 24 px from a modern button's width before
+fitting its caption (`canvas-controls-and-patterns.md` section 1).
 
 - **Measure the character width; do not assume it.** Measured per CSS px of rendered font size,
   body text ran 0.55 to 0.6 in one app and bold headings approached 0.75. Measured per unit of

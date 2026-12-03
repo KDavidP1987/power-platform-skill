@@ -379,8 +379,16 @@ evidence. Design each one so the broken version gives a different answer.
   the person at the top of the hierarchy. Type fractional values, and walk as the person without a
   manager.
 - **Two click steps are not a double tap**: the second click lands seconds later and tests a resend.
-  A real double tap is two clicks 0-200 ms apart (or one click with `clickCount: 2`). To check an action is absent, look for a button
-  with that exact accessible name, not its text anywhere (a history line may mention it).
+  A real double tap is two clicks 0-200 ms apart: the walk verb `{"dblclick": "Save"}` sends one
+  gesture of two clicks (`click({clickCount: 2})`); assert the result (one row, one notice). To check
+  an action is absent, use `{"absentButton": "Approve"}` - a button with that exact accessible name,
+  not its text anywhere (a history line may mention it); `exact` is refused on `absent`.
+- **Assert relative to the start of the walk, not to a day.** A scenario that asserted one day's
+  totals went stale the next morning. Read the figure at the start (`stable`/`expect` on the value the
+  screen shows), act, then assert the change.
+- **The clip check skips text drawn in its own fill colour.** A transparent full-row button used as
+  a tap target (text colour = fill) was reported as a clipped caption; such controls and empty captions
+  are not measured.
 
 ## 9. Input mechanics
 

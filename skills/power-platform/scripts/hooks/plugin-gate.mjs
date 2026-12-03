@@ -646,6 +646,20 @@ export function shellBaseDir(cmd, root) {
   if (!m) return root;
   return path.resolve(root, nativePath(m[1] || m[2] || m[3]));
 }
+// Every folder a shell command may write a screen from: the session root, then each `cd <dir>` anywhere in
+// the command (outside heredoc bodies), each resolved from the one before. Measured false positive: a heredoc
+// wrote a Python script to a scratch folder, then `cd <repo> && python <script>` rewrote screens by relative
+// paths; only a LEADING cd was read, so DESIGN.md was looked for in the session folder and the write was denied.
+export function shellBaseDirs(cmd, root) {
+  const out = [root];
+  let cur = root;
+  const re = /(?:^|&&|;|\n|\|\||\()\s*(?:cd|Set-Location|Push-Location|sl|pushd)\s+(?:-Path\s+)?(?:"([^"]+)"|'([^']+)'|([^\s;&|)]+))/gi;
+  for (const m of withoutHeredocs(cmd).matchAll(re)) {
+    cur = path.resolve(cur, nativePath(m[1] || m[2] || m[3]));
+    out.push(cur);
+  }
+  return [...new Set(out)];
+}
 function ancestors(p) {
   const out = [];
   for (let d = path.resolve(p); out.length < 10; d = path.dirname(d)) { out.push(d); if (path.dirname(d) === d) break; }
@@ -692,9 +706,15 @@ export function evaluatePre(root, input = {}, env = process.env) {
   // A. screens before design
   const screen = isFile ? screenPathIn(ti.file_path) : shellScreenWrite(cmd);
   if (screen) {
-    const target = isFile ? path.resolve(root, nativePath(ti.file_path)) : path.resolve(shellBaseDir(cmd, root), nativePath(screen));
-    const r = designReady([...new Set([...ancestors(path.dirname(target)), root])]);
-    const isNewApp = screenCount(path.dirname(target)) <= NEW_APP_MAX_SCREENS;
+    // A shell write may run from any folder it cds into: the screen is judged against each, and passes when
+    // one of them holds the design files (or is an established app).
+    const targets = isFile ? [path.resolve(root, nativePath(ti.file_path))]
+      : [...new Set(shellBaseDirs(cmd, root).reverse().map((b) => path.resolve(b, nativePath(screen))))];
+    const judged = targets.map((target) => ({
+      r: designReady([...new Set([...ancestors(path.dirname(target)), root])]),
+      isNewApp: screenCount(path.dirname(target)) <= NEW_APP_MAX_SCREENS,
+    }));
+    const { r, isNewApp } = judged.find((j) => !j.isNewApp || (j.r.design && j.r.proto)) || judged[0];
     if (isNewApp && (!r.design || !r.proto)) {
       const need = [!r.design && 'DESIGN.md', !r.proto && 'design/prototype.html'].filter(Boolean).join(' and ');
       return `Power Platform order gate (power-platform plugin) [Canvas]: design comes before screens. ${need} ${!r.design && !r.proto ? 'do' : 'does'} not exist yet, ` +
@@ -953,6 +973,12 @@ function selftest() {
       check('A umbrella: a relative path below the root resolves into its repo', upre('Bash', 'cp /tmp/x bare/canvas/app/Src/Loans.pa.yaml'), denies('design comes before screens'));
       check('A umbrella: the whole token is kept', screenPathIn(`cp a "${abs}"`), (g) => g === abs);
       check('A umbrella: Git Bash drive paths read natively on Windows', nativePath('/c/Users/x', 'win32'), (g) => g === 'c:/Users/x');
+      // A heredoc writes a script to a scratch folder, then a later cd into the repo runs it; the script
+      // rewrites screens by relative paths. The design lives in the cd target, not the session folder.
+      const hd = "cat > /tmp/fix.py <<'EOF'\nopen('canvas/app/Src/Loans.pa.yaml', 'w').write(y)\nEOF\ncd \"apps repo\" && python /tmp/fix.py";
+      check('A umbrella: a cd after a heredoc script is a base (design found)', upre('Bash', hd), silent);
+      check('A umbrella: the same script run from a repo without design is denied', upre('Bash', hd.replace('apps repo', 'bare')), denies('design comes before screens'));
+      check('A umbrella: every cd is a base, in order', shellBaseDirs('echo a; cd x && cd y\npython z.py', umb), (g) => g.length === 3 && g[2] === path.join(umb, 'x', 'y'));
       fs.rmSync(umb, { recursive: true, force: true });
     }
     check('A: shell redirect to a screen is denied', pre('Bash', { command: 'echo x > canvas/app/Src/Loans.pa.yaml' }), denies('design comes before screens'));

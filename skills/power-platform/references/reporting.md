@@ -484,6 +484,25 @@ and proving the new layers against the old model: `fabric-rebuild-and-parity.md`
 - **Captures of report pages**: one fresh headless browser per page with a hard timeout; reusing tabs
   hung after the first page.
 
+**Testing and proving a medallion build (measured on report polish).**
+
+- **A date-shifted test run poisons "the latest run".** A local run made with a future `--today` (to
+  test a date-driven data quality rule) stayed in the run history, and the ops step took the LATEST run
+  by run date as the current result: the next normal run reported "failed at data quality" although
+  every check passed. Send date-shifted runs to a throwaway output folder, order the history by the
+  time the run was made (not the date it pretended to be), and clear silver and gold after one.
+- **A data quality rule over a periodic confirmation checks the latest DUE row per subject.** A
+  "capacity confirmed" rule failed every team because any blank row counted, and future periods are
+  blank by design. For each subject, take the latest row whose period has started (period start <=
+  today) and test that one.
+- **Validate, then render.** Report schema validation (PBIR) does not check chart properties - axis
+  titles, dash styles, sort-by column, label switches - so a report that validates can still render
+  wrong. Prove each changed page by an export or a capture after the deploy.
+- **The export API may be refused where the deploy API is not.** `ExportTo` (PNG) answered 403 for a
+  report the same identity had just deployed through the Fabric API: export may be off in the tenant
+  settings or need the Power BI scope consented. Keep a browser capture of the report canvas as the
+  post-deploy render check.
+
 ## 5. Power BI inside the app: embed it, and always offer the link
 
 - **Embed** with the canvas Power BI tile control: `AllowNewAPI: true`, `TileUrl` = the report's

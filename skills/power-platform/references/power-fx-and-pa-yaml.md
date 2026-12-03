@@ -369,6 +369,13 @@ in Preview, against the same data, before theorising (`browser-verification.md` 
   should name the narrowing branch, and a warning on the gallery's `Items` for the whole expression
   means every branch lost paging. To confirm the data server-side, the Web API form
   `$filter=_project_value eq null` is valid.
+- **"All or one" as `IsBlank(var) || col = var` inside a `Filter` draws a delegation warning** ("The
+  IsBlank part of this formula might not work") and makes the whole query local. Choose between two
+  queries outside it: `If(IsBlank(var), Filter(T, ...), Filter(T, ..., col = var))`.
+- **A `With()` record alias whose field is named like the table's column confuses delegation.**
+  `With({o: dd.Selected}, LookUp(T, lookup.id = o.field))` warned "might not work correctly with column
+  o.<col>". Bind the scalar first - `With({oid: dd.Selected.field}, LookUp(T, lookup.id = oid))` - and
+  the warning went.
 - **Never traverse a one-to-many relationship off a VARIABLE.** `Set(gblRec, ThisItem)` then
   `gblRec.'Order Lines'` compiled and returned nothing in the published player; Preview showed "The
   requested operation is invalid."; `Filter(Lines, Order = gblRec)` failed to compile; re-hydrating

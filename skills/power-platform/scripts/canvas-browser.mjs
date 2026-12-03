@@ -100,7 +100,10 @@
 //        docs/design-critique.md and docs/review/findings.json exist (--unreviewed "<reason>"; exit 8),
 //        and after the fix batch has shipped until a new batch is declared (--batch "<what>"; exit 10);
 //        exit 11 when "Publish this version" is still open in any Studio tab after the wait;
-//        a SharePoint list form app's "Publish to SharePoint" is recognised and clicked the same way
+//        a SharePoint list form app's "Publish to SharePoint" is recognised and clicked the same way;
+//        --check runs every gate and opens no browser. studio and save print a PREFLIGHT line first when
+//        the next publish would be refused by the review gate (--batch does not clear it), so the remedy
+//        comes before a push and a save that could not ship
 //   create --resume: attach to the held browser and finish a create that stopped after the app existed
 //        (settings, data sources, reopen proof); --lock-wait <ms> (default 600000) waits out the edit lock the
 //        browser itself still holds on a reopen instead of exiting 4.
@@ -969,7 +972,7 @@ async function namesOf(loc, max = 6) {
 // Click: tiers in order, exact name before substring; within a tier, checkbox before button before
 // the control wrapper before raw text (a caption is a separate text node and can sit outside the
 // hit surface). Reports a tier holding more than one match, and a hit control whose name lacks the text.
-async function clickTarget(frame, text, nth, exactOnly) {
+async function clickTarget(frame, text, nth, exactOnly, clickCount = 1) {
   const ex = exactRx(text);
   const tiers = [
     ['exact name', [['checkbox', frame.getByRole('checkbox', { name: ex })], ['button', frame.getByRole('button', { name: ex })],
@@ -992,7 +995,7 @@ async function clickTarget(frame, text, nth, exactOnly) {
       // A checkbox hit by any shape: remember its state, so the caller can prove it toggled.
       const box = shape === 'checkbox' ? t : ((await t.locator(CHECKBOX_SEL).count().catch(() => 0)) ? t : null);
       const before = box ? await checkedState(box) : null;
-      try { await t.click({ timeout: 15000 }); } catch { continue; }
+      try { await t.click({ timeout: 15000, clickCount }); } catch { continue; }
       return { how: tierName + ', ' + shape, notes, checkbox: box, before };
     }
   }
@@ -1038,7 +1041,9 @@ async function typeTarget(frame, into, nth, exactOnly) {
 //                                           the control wrapper, then text. A checkbox must toggle.
 //   {"type": "abc", "into": "Search"}       fill by accessible name/placeholder/label (exact first),
 //                                           then Tab so .Value commits
-//   "exact": true                           with click/type: refuse a substring-only match
+//   "exact": true                           with click/dblclick/type: refuse a substring-only match
+//   {"dblclick": "Save"}                    a double tap in one gesture (click({clickCount: 2})) - proves a
+//                                           double-tap guard; then assert one row / one notice
 //   {"stable": "lblTotal", "within": 300000, "every": 10000, "reads": 2}
 //                                           read a control's text until two reads agree (a chunked
 //                                           load shows part totals while it fills); logs time-to-stable,
@@ -1126,6 +1131,19 @@ async function runSteps(page, frameRef, steps, results) {
           if (after === hit.before) throw new Error('checkbox "' + step.click + '" is still ' + (after ? 'checked' : 'unchecked') + ' after the click - the click did not toggle it');
           log(tag + 'checkbox "' + step.click + '" ' + (hit.before ? 'checked -> unchecked' : 'unchecked -> checked'));
         }
+      }
+
+      if (step.dblclick) {
+        // A double tap in ONE gesture (click({clickCount: 2})): two "click" steps run one after the other,
+        // each after the settle, so the second starts after the first save finished and a walk could not
+        // prove a double-tap guard (measured: "second click not found"). Assert the result after it
+        // (one row written, one notice), not the click.
+        const nth = Number(step.nth || 0);
+        const hit = await clickTarget(frame, String(step.dblclick), nth, !!step.exact, 2);
+        if (!hit) throw new Error('nothing clickable matched "' + step.dblclick + '"' + (step.exact ? ' exactly' : '') + ' for the double click');
+        hit.notes.forEach((n) => log(tag + 'warn: ' + n));
+        log(tag + 'dblclick "' + step.dblclick + '"' + (nth ? ' [nth ' + nth + ']' : '') + '  OK  (' + hit.how + ')');
+        await page.waitForTimeout(Number(step.settle || 3500));
       }
 
       if (step.type !== undefined) {
@@ -1359,7 +1377,7 @@ async function visibleButtons(frame, name) {
   for (let i = 0; i < Math.min(await loc.count(), 20); i++) if (await loc.nth(i).isVisible().catch(() => false)) n++;
   return n;
 }
-const VERBS = new Set(['wait', 'viewport', 'radio', 'pick', 'selected', 'from', 'click', 'nth', 'exact', 'type', 'into', 'blur', 'stable', 'within', 'every', 'reads', 'select', 'fillCell', 'value', 'expect', 'absent', 'absentButton',
+const VERBS = new Set(['wait', 'viewport', 'radio', 'pick', 'selected', 'from', 'click', 'dblclick', 'nth', 'exact', 'type', 'into', 'blur', 'stable', 'within', 'every', 'reads', 'select', 'fillCell', 'value', 'expect', 'absent', 'absentButton',
   'scroll', 'scrollto', 'clipcheck', 'deadclick', 'overlapcheck', 'measurefont', 'capture', 'mustBeClean', 'settle', 'note']);
 export function lintScenario(sc) {
   const errs = [];
@@ -1380,7 +1398,11 @@ export function lintScenario(sc) {
     if ('selected' in st && !(typeof st.selected === 'string' && st.selected.trim())) errs.push(`step ${i + 1}: "selected" is the value the dropdown must show`);
     if ('radio' in st && !(typeof st.radio === 'string' && st.radio.trim())) errs.push(`step ${i + 1}: "radio" is the option's visible label`);
     if ('scrollto' in st && !(typeof st.scrollto === 'string' && st.scrollto.trim())) errs.push(`step ${i + 1}: "scrollto" is the text to bring into view`);
-    if ('exact' in st && !('click' in st || 'type' in st)) errs.push(`step ${i + 1}: "exact" is only used with "click" or "type"`);
+    if ('exact' in st && !('click' in st || 'dblclick' in st || 'type' in st)) {
+      errs.push(`step ${i + 1}: "exact" is only used with "click", "dblclick" or "type"` + ('absent' in st ? ' (for an exact absent button use "absentButton")' : ''));
+    }
+    if ('dblclick' in st && !(typeof st.dblclick === 'string' && st.dblclick.trim())) errs.push(`step ${i + 1}: "dblclick" is the control's accessible name or text`);
+    if ('dblclick' in st && 'click' in st) errs.push(`step ${i + 1}: "click" and "dblclick" in one step - use one`);
     for (const k of ['within', 'every', 'reads']) if (k in st && !('stable' in st)) errs.push(`step ${i + 1}: "${k}" is only used with "stable"`);
     if ('stable' in st && !(typeof st.stable === 'string' && /^[A-Za-z_][\w]*$/.test(st.stable))) errs.push(`step ${i + 1}: "stable" is the control's name (data-control-name), for example lblTotal`);
     if (!keys.some((k) => !['nth', 'exact', 'into', 'from', 'blur', 'value', 'within', 'every', 'reads', 'mustBeClean', 'settle', 'note'].includes(k))) errs.push(`step ${i + 1}: no action or assertion`);
@@ -1612,6 +1634,12 @@ function selftest() {
     ['third publish needs critique and review', reviewMissing(2, [], '').length === 2],
     ['third publish with both passes', reviewMissing(2, REVIEW_FILES, '').length === 0],
     ['third publish names the one missing', reviewMissing(3, ['docs/design-critique.md'], '').join() === 'docs/review/findings.json'],
+    ['preflight: silent before publish 3 and when both files count', reviewPreflight(1, [], '').length === 0 && reviewPreflight(4, REVIEW_FILES, '').length === 0],
+    ['preflight: a self-reviewed findings.json warns before the push, names the remedy and that --batch does not clear it',
+      ((l) => l.length > 0 && /REFUSED \(exit 8\)/.test(l[0]) && /findings\.json/.test(l[0]) && l.some((x) => /--batch does/.test(x)) && l.some((x) => /"reviewer"/.test(x)))(reviewPreflight(3, ['docs/design-critique.md'], ''))],
+    ['preflight: --unreviewed clears it', reviewPreflight(3, [], 'owner change').length === 0],
+    ['preflight runs in studio and save before the browser, and publish --check opens none', /printReviewPreflight\(\);\s*const ctx = await launch/.test(cmdStudio.toString())
+      && /printReviewPreflight\(\);\s*const \{ browser, ctx \} = await attach/.test(cmdSave.toString()) && /has\('check'\)[^\n]*return; \}\s*const \{ browser, ctx \} = await attach/.test(cmdPublish.toString())],
     ['--unreviewed overrides', reviewMissing(5, [], 'Studio-only fix').length === 0],
     ['before the fix batch publishes', !afterBatchRefused([{ hash: 'a' }, { hash: 'b' }], '', '')],
     ['after the fix batch refused', afterBatchRefused([{ hash: 'a' }, { hash: 'b', fixBatch: true }], '', '')],
@@ -1675,6 +1703,8 @@ function selftest() {
     ['dirty: toggle never types (auto-close)', /insertText/.test(cmdDirty.toString()) && /ControlOrMeta\+A/.test(cmdDirty.toString())],
     // clipcheck reports text cut at the top and the bottom, not only whole hidden lines.
     ['clipcheck measures vertical cuts', /vcut/.test(MEASURE.clipped.toString()) && /createRange/.test(MEASURE.clipped.toString())],
+    ['clipcheck skips text drawn in its own fill colour (transparent tap-target buttons) and empty captions',
+      /if \(unseen\(el, cs\)\) continue/.test(MEASURE.clipped.toString()) && /t\.v === f\.v/.test(MEASURE.clipped.toString()) && /if \(!txt\) continue/.test(MEASURE.clipped.toString())],
     // Never launch Chrome on Windows while the person's Chrome runs (it opens a tab in their browser).
     ['channel: Chrome running on Windows -> Edge, remembered', (() => { const d = pickChannel({ given: false, requested: 'chrome', platform: 'win32', sticky: '', chromeRunning: () => true }); return d.channel === 'msedge' && d.remember; })()],
     ['channel: no Chrome running -> Chrome', pickChannel({ given: false, requested: 'chrome', platform: 'win32', sticky: '', chromeRunning: () => false }).channel === 'chrome'],
@@ -1781,12 +1811,18 @@ function selftest() {
     ['captures: never into the repo by default', defaultOut({ out: null, workDir: null, repo: '/r', tmp: '/t' }) === join('/t', 'canvas-browser')
       && defaultOut({ out: null, workDir: '.work', repo: resolve('/r'), tmp: '/t' }) === resolve('/r', '.work', 'browser') && defaultOut({ out: '/o', repo: '/r', tmp: '/t' }) === resolve('/o')],
     ['insert-gallery: the selected screen is read back', screenSelected('true', [], 'scrA') && screenSelected(null, ['scrA'], 'scrA') && !screenSelected('false', ['scrB'], 'scrA')],
+    ['insert-gallery: no aria-selected anywhere -> the Properties pane "Screen" header proves it', screenSelected(null, [], 'scrA', true) && !screenSelected(null, [], 'scrA', false)
+      && !screenSelected(null, ['scrB'], 'scrA', true) && !screenSelected('false', [], 'scrA', true)],
     ['insert-gallery: polls instead of a fixed 3 s wait', /Date\.now\(\) - t0 < 30000/.test(cmdInsertGallery.toString()) && !/waitForTimeout\(3000\)/.test(cmdInsertGallery.toString())],
     ['create: its own edit lock is waited out, others stop', lockWaitAction({ readOnly: true, ownLock: true, waitedMs: 0, lockWaitMs: 600000 }) === 'reload'
       && lockWaitAction({ readOnly: true, ownLock: false, waitedMs: 0, lockWaitMs: 600000 }) === 'stop' && lockWaitAction({ readOnly: true, ownLock: true, waitedMs: 700000, lockWaitMs: 600000 }) === 'stop'
       && lockWaitAction({ readOnly: false }) === 'continue' && OWN_LOCK.test('You already have editing control elsewhere')],
     ['create --resume attaches instead of creating', /if \(resume\) \{\s*held = await attach\(\)/.test(cmdCreate.toString())],
     ['absentButton is a known assertion', lintScenario({ name: 'g', steps: [{ absentButton: 'Approve' }] }).length === 0],
+    ['dblclick is a verb (with nth/exact), refused empty or beside click', lintScenario({ name: 'g', steps: [{ dblclick: 'Save', exact: true, nth: 0 }, { expect: 'Saved' }] }).length === 0
+      && lintScenario({ name: 'g', steps: [{ dblclick: '' }, { expect: 'x' }] }).length > 0 && lintScenario({ name: 'g', steps: [{ dblclick: 'A', click: 'A' }, { expect: 'x' }] }).length > 0],
+    ['exact on absent names absentButton', lintScenario({ name: 'g', steps: [{ absent: 'Approve', exact: true }] }).some((e) => /absentButton/.test(e))],
+    ['dblclick sends one gesture of two clicks', /clickCount\s*\}/.test(clickTarget.toString()) && /clickTarget\(frame, String\(step\.dblclick\), nth, !!step\.exact, 2\)/.test(String(readFileSync(fileURLToPath(import.meta.url), 'utf8')))],
     ['--playwright takes a value', VALUED_FLAGS.has('playwright') && VALUED_FLAGS.has('lock-wait')],
   ];
   tabs.push(...Y.filter(([, okc]) => !okc).map(([k]) => '0.59: ' + k));
@@ -2055,6 +2091,7 @@ async function waitForStudioMode(page) {
 async function cmdStudio() {
   needApp();
   if (has('reload')) return studioReload();
+  printReviewPreflight();
   const ctx = await launch({ headless: false, debugPort: DEBUG_PORT });
   const page = await freshPage(ctx);
   log('Opening Studio in EDIT mode:\n  ' + STUDIO_URL);
@@ -2472,6 +2509,7 @@ async function cmdKeys() {
 }
 
 async function cmdSave() {
+  printReviewPreflight();
   const { browser, ctx } = await attach();
   const { page: studio, scan } = await editingTab(ctx);
   await studio.bringToFront();
@@ -2631,15 +2669,32 @@ export function findingsReviewed(doc, builder = '') {
   }
   return { ok: true, why: 'reviewed by ' + reviewer };
 }
-function reviewFilesPresent() {
+function reviewFilesPresent(quiet = false) {
   return REVIEW_FILES.filter((f) => {
     if (!existsSync(join(REPO, f))) return false;
     if (!/findings\.json$/.test(f)) return true;
     let doc = null; try { doc = JSON.parse(readFileSync(join(REPO, f), 'utf8').replace(/^﻿/, '')); } catch { /* unreadable */ }
     const r = findingsReviewed(doc, APP.builder || process.env.CANVAS_BUILDER || '');
-    if (!r.ok) log('  note: ' + f + ' does not count as an independent review: ' + r.why + '. The builder never writes it.');
+    if (!r.ok && !quiet) log('  note: ' + f + ' does not count as an independent review: ' + r.why + '. The builder never writes it.');
     return r.ok;
   });
+}
+// The review gate, read BEFORE any Studio work. Measured: three apps pushed and saved an owner-requested
+// batch, then publish refused (exit 8: findings.json named no reviewer, or the builder) and --batch does not
+// clear that gate; the drafts were left saved but unpublished. studio, save and `publish --check` print this
+// first, so the remedy comes before the push. Pure: the lines to print, empty when the next publish may go.
+export function reviewPreflight(publishCount, present, override = '') {
+  const gap = reviewMissing(publishCount, present, override);
+  if (!gap.length) return [];
+  return ['PREFLIGHT: publish ' + (publishCount + 1) + ' of this app will be REFUSED (exit 8): ' + gap.join(' and ') + ' ' + (gap.length > 1 ? 'are' : 'is') + ' missing or not independent.',
+    'Remedy BEFORE pushing: an independent reviewer (another agent, references/reviewer-prompt.md) writes docs/review/findings.json',
+    'with "reviewer": "<its own name>" and "builder": "<yours>" at the top; the builder never writes or edits it. --batch does',
+    'not clear this gate; only --unreviewed "<reason>" does (recorded in the publish log), for example an owner-requested change.'];
+}
+function printReviewPreflight() {
+  const lines = reviewPreflight(publishesForApp(publishLog(), APP.appId).length, reviewFilesPresent(true));
+  lines.forEach((l) => log('  ' + l));
+  return lines.length > 0;
 }
 // Is the held Studio the config's app? The app id in the Studio URL decides when present; otherwise the
 // window title ("<app name> (Editing) ..."). Measured: `publish --reload-first` attached to the shared
@@ -2693,6 +2748,7 @@ async function cmdPublish() {
   const present = reviewFilesPresent();
   const gap = reviewMissing(plog.length, present, override);
   if (gap.length) {
+    reviewPreflight(plog.length, present, override).slice(1).forEach((l) => log('  ' + l));
     log('  REFUSED: this would be publish ' + (plog.length + 1) + ', and ' + gap.join(' and ') + (gap.length > 1 ? ' are' : ' is') + ' not written yet.');
     log('  Start the screenshot critique and the independent reviewer straight after the FIRST publish (orchestration.md section 7),');
     log('  walk while they run, then fix everything they and the walks found in ONE batch and publish once.');
@@ -2711,6 +2767,7 @@ async function cmdPublish() {
     process.exitCode = 10; return;
   }
   const isFixBatch = plog.length >= 1 && REVIEW_FILES.every((f) => present.includes(f)) && !plog.some((e) => e && e.fixBatch);
+  if (has('check')) { log('  preflight ok: publish ' + (plog.length + 1) + ' of this app would go ahead (no browser opened).'); return; }
   const { browser, ctx } = await attach();
   const { page: studio, scan } = await editingTab(ctx);
   await studio.bringToFront();
@@ -3630,9 +3687,13 @@ async function itemMenu(page, fr, pane, name, which) {
 }
 
 // Is the screen the selected tree item? aria-selected on its item, or the only selected item's name. Pure.
-export function screenSelected(ariaSelected, selectedNames, screen) {
+// Studio (2026-12) stopped setting aria-selected on tree items: when NO item carries it, the Properties
+// pane header showing the control type "Screen" right after the click is the proof (measured: the build
+// failed "could not select" on a selected screen until the builder accepted the header).
+export function screenSelected(ariaSelected, selectedNames, screen, headerShowsScreen = false) {
   if (String(ariaSelected) === 'true') return true;
-  return Array.isArray(selectedNames) && selectedNames.length === 1 && selectedNames[0] === screen;
+  if (Array.isArray(selectedNames) && selectedNames.length === 1 && selectedNames[0] === screen) return true;
+  return ariaSelected == null && Array.isArray(selectedNames) && !selectedNames.length && headerShowsScreen === true;
 }
 async function selectedTreeItems(pane) {
   return pane.evaluate((t) => [...t.querySelectorAll('[role="treeitem"][aria-selected="true"]')].map((e) => e.getAttribute('aria-label'))).catch(() => []);
@@ -3682,7 +3743,8 @@ async function cmdInsertGallery() {
     const it = treeItem(pane, screen, 1);
     await (k === 1 ? it.getByText(screen, { exact: true }).first() : it).click().catch(() => {});
     await page.waitForTimeout(800);
-    selected = screenSelected(await it.getAttribute('aria-selected').catch(() => null), await selectedTreeItems(pane), screen);
+    const header = await fr.getByText(/^screen$/i).first().isVisible().catch(() => false);
+    selected = screenSelected(await it.getAttribute('aria-selected').catch(() => null), await selectedTreeItems(pane), screen, header);
   }
   if (!selected) return fail('could not select ' + screen + ' in the Tree view (nothing inserted)', 'screen-not-selected');
   const vis = async () => { const out = []; const all = fr.locator(css('studio.insertSearch')); for (let i = 0; i < await all.count(); i++) if (await all.nth(i).isVisible().catch(() => false)) out.push(i); return out; };
